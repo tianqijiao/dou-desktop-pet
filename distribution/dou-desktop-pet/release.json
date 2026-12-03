@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "product": "dou-desktop-pet",
+  "mode": "unconfigured",
+  "version": null,
+  "repository": null,
+  "downloadUrl": null,
+  "sha256": null,
+  "note": "Source template only. build_release.py creates a pinned, installable skill."
+}

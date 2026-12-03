@@ -1,0 +1,15 @@
+*.exe
+*.zip
+state/
+tmp/
+art/
+distribution/releases/
+distribution/public-repo-stage/
+__pycache__/
+*.pyc
+.vs/
+.vscode/
+.workbuddy/settings.local.json
+.env
+*.pem
+*.key
