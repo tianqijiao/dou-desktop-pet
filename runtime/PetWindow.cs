@@ -758,14 +758,21 @@ namespace DouDesktopPet
 
         private void CreateTray()
         {
-            Bitmap source = artwork != null ? artwork.Sprite : motion.Action.FrameAt(0);
+            Bitmap source = SelectTraySource();
+            Rectangle head = HeadCropBounds(source);
             using (var small = new Bitmap(32, 32, PixelFormat.Format32bppPArgb))
             {
                 using (Graphics g = Graphics.FromImage(small))
                 {
-                    int w = Math.Max(1, source.Width * 32 / PetArtwork.TargetSize);
-                    int h = Math.Max(1, source.Height * 32 / PetArtwork.TargetSize);
-                    PetArtwork.DrawSprite(g, source, new Rectangle((32 - w) / 2, (32 - h) / 2, w, h));
+                    g.CompositingMode = CompositingMode.SourceCopy;
+                    g.CompositingQuality = CompositingQuality.HighQuality;
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.SmoothingMode = SmoothingMode.HighQuality;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    float scale = Math.Min(30f / head.Width, 30f / head.Height);
+                    int w = Math.Max(1, (int)Math.Round(head.Width * scale));
+                    int h = Math.Max(1, (int)Math.Round(head.Height * scale));
+                    g.DrawImage(source, new Rectangle((32 - w) / 2, (32 - h) / 2, w, h), head, GraphicsUnit.Pixel);
                 }
                 iconHandle = small.GetHicon();
             }
@@ -811,6 +818,50 @@ namespace DouDesktopPet
                 }
             };
             tray.Visible = true;
+        }
+
+        private Bitmap SelectTraySource()
+        {
+            if (artwork != null)
+                return artwork.Sprite;
+            if (motionPack != null)
+            {
+                int wave = motionPack.IndexOf("07-high-five");
+                if (wave >= 0)
+                    return motionPack.Actions[wave].FrameAt(0);
+            }
+            return motion.Action.FrameAt(0);
+        }
+
+        private static Rectangle HeadCropBounds(Bitmap source)
+        {
+            Rectangle full = OpaqueBounds(source, 0, source.Height);
+            if (full.Width <= 0 || full.Height <= 0)
+                return new Rectangle(0, 0, source.Width, source.Height);
+            int headHeight = Math.Max(1, (int)Math.Round(full.Height * 0.56));
+            Rectangle head = OpaqueBounds(source, full.Top, Math.Min(source.Height, full.Top + headHeight));
+            return head.Width > 0 && head.Height > 0 ? head : full;
+        }
+
+        private static Rectangle OpaqueBounds(Bitmap bitmap, int topLimit, int bottomLimit)
+        {
+            int minX = bitmap.Width, minY = bottomLimit, maxX = -1, maxY = -1;
+            for (int y = Math.Max(0, topLimit); y < Math.Min(bitmap.Height, bottomLimit); y++)
+            {
+                for (int x = 0; x < bitmap.Width; x++)
+                {
+                    if (bitmap.GetPixel(x, y).A > 16)
+                    {
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                    }
+                }
+            }
+            return maxX >= minX && maxY >= minY
+                ? new Rectangle(minX, minY, maxX - minX + 1, maxY - minY + 1)
+                : Rectangle.Empty;
         }
 
         private void Draw()
