@@ -39,6 +39,7 @@ WHITELIST_FILES = (
     "distribution/build_public_repo.py",
     "distribution/build_release.py",
     "distribution/dou-desktop-pet/SKILL.md",
+    "distribution/dou-desktop-pet/references/setup-guide.md",
     "distribution/dou-desktop-pet/LICENSE.md",
     "distribution/dou-desktop-pet/release.json",
     "distribution/dou-desktop-pet/scripts/install.py",

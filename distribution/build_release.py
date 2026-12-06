@@ -196,14 +196,19 @@ def build_release(version: str, output: Path, runtime: Path, motions: Path, imag
         skill_text = source_bytes(SKILL_SOURCE / "SKILL.md").decode("utf-8")
         metadata = (
             '\ndisplay_name: "兜学姐桌宠"\ndisplay_name_en: "Dou Desktop Pet"'
-            '\ndescription_zh: "校验并安装 Windows 版兜学姐桌宠，可为所有 WorkBuddy 会话接入状态联动，并创建桌面启动入口。"'
-            '\ndescription_en: "Verify and install Dou Desktop Pet for Windows, connect status hooks across WorkBuddy chats, and create a desktop launcher."'
+            '\ndescription_zh: "把可爱的「兜学姐」请到你的 Windows 桌角陪你干活！'
+            '8 套原创手绘动画，随 WorkBuddy 思考、查资料、改代码、等确认与完成任务实时联动提醒，平时还会自己发呆、招手和伸懒腰。'
+            '装好后直接说「打开兜学姐」就能用。"'
+            '\ndescription_en: "Invite Dou Xuejie onto your Windows desktop! Eight original hand-drawn animations react live '
+            'as WorkBuddy thinks, runs tools, asks for confirmation, and finishes tasks, with natural idle moments and '
+            'greetings. Just say \'open Dou desktop pet\' to set her up."'
             f'\nversion: {json.dumps(version.removeprefix("v"))}\nauthor: {json.dumps(author, ensure_ascii=False)}'
         )
         skill_text = skill_text.replace("\n---\n", metadata + "\n---\n", 1)
         skill_files = {
             "SKILL.md": skill_text.encode("utf-8"), "LICENSE.md": license_data,
             "release.json": manifest_data,
+            "references/setup-guide.md": source_bytes(SKILL_SOURCE / "references" / "setup-guide.md"),
             "scripts/install.py": source_bytes(SKILL_SOURCE / "scripts" / "install.py"),
         }
         skill_name = f"{installer.PRODUCT}-skill-{version}.zip"

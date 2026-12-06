@@ -62,6 +62,19 @@ def cmd_launcher_command(launcher: Path, argument: Path | None = None) -> str:
     return '"' + os.environ.get("COMSPEC", "cmd.exe") + '" /d /s /v:off /c "' + quoted + '"'
 
 
+def skill_file_names(packed_skill: zipfile.ZipFile) -> tuple[str, ...]:
+    files = ("SKILL.md", "LICENSE.md", "release.json", "scripts/install.py")
+    entries = set(packed_skill.namelist())
+    skill_member = "dou-desktop-pet/SKILL.md"
+    guide = "references/setup-guide.md"
+    # Older packages keep setup instructions in SKILL.md.
+    if skill_member in entries and guide.encode("ascii") in packed_skill.read(skill_member):
+        files += (guide,)
+    if entries != {f"dou-desktop-pet/{name}" for name in files}:
+        raise ValueError("Skill ZIP inventory differs from the expected files.")
+    return files
+
+
 def verify_release_metadata(release: Path, manifest: dict) -> dict:
     archive = release / manifest["assetName"]
     skill_zip = release / f"dou-desktop-pet-skill-{manifest['version']}.zip"
@@ -100,13 +113,12 @@ def verify_release_metadata(release: Path, manifest: dict) -> dict:
                 or build.get("motionCount") != manifest["motionCount"]):
             raise ValueError("Packaged artwork entries or action counts are inconsistent.")
     with zipfile.ZipFile(skill_zip) as packed_skill:
-        expected = {"dou-desktop-pet/" + name for name in ("SKILL.md", "LICENSE.md", "release.json", "scripts/install.py")}
-        if set(packed_skill.namelist()) != expected:
-            raise ValueError("Skill ZIP inventory differs from the expected four files.")
+        files = skill_file_names(packed_skill)
         if installer.parse_json(packed_skill.read("dou-desktop-pet/release.json")) != manifest:
             raise ValueError("Skill ZIP and standalone release manifest disagree.")
-        for name in expected:
-            if (release / name).read_bytes() != packed_skill.read(name):
+        for name in files:
+            member = f"dou-desktop-pet/{name}"
+            if (release / member).read_bytes() != packed_skill.read(member):
                 raise ValueError("Generated skill directory and skill ZIP differ.")
     return {
         "archiveSha256": digests[archive.name], "skillSha256": digests[skill_zip.name],
@@ -152,7 +164,7 @@ def main() -> int:
             project.mkdir()
             # Read only the exact, known skill files from the generated archive.
             with zipfile.ZipFile(skill_zip) as packed_skill:
-                for name in ("SKILL.md", "LICENSE.md", "release.json", "scripts/install.py"):
+                for name in skill_file_names(packed_skill):
                     target = base / "skill" / name
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(packed_skill.read("dou-desktop-pet/" + name))

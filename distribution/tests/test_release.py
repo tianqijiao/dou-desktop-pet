@@ -181,18 +181,35 @@ class ReleaseTests(unittest.TestCase):
                          ("v1.0.0", output, pack, pack / "standing.png", "jiao"))
 
     def test_generated_skill_is_self_contained_with_workbuddy_metadata(self):
+        guide = "references/setup-guide.md"
         with zipfile.ZipFile(self.report["skillZip"]) as skill:
             self.assertEqual(
                 {"dou-desktop-pet/SKILL.md", "dou-desktop-pet/LICENSE.md",
-                 "dou-desktop-pet/release.json", "dou-desktop-pet/scripts/install.py"},
+                 "dou-desktop-pet/release.json", "dou-desktop-pet/scripts/install.py", f"dou-desktop-pet/{guide}"},
                 set(skill.namelist()),
             )
             text = skill.read("dou-desktop-pet/SKILL.md").decode("utf-8")
+            metadata = text.split("\n---\n", 1)[0]
             for field in ("name", "description", "display_name", "display_name_en", "description_zh", "description_en", "version", "author"):
-                self.assertIn("\n" + field + ":", text)
-            self.assertIn('author: "jiao"', text)
+                self.assertIn("\n" + field + ":", metadata)
+            self.assertIn('author: "jiao"', metadata)
+            self.assertIn(
+                'description_zh: "把可爱的「兜学姐」请到你的 Windows 桌角陪你干活！'
+                '8 套原创手绘动画，随 WorkBuddy 思考、查资料、改代码、等确认与完成任务实时联动提醒，平时还会自己发呆、招手和伸懒腰。'
+                '装好后直接说「打开兜学姐」就能用。"',
+                metadata.splitlines(),
+            )
+            self.assertIn(
+                'description_en: "Invite Dou Xuejie onto your Windows desktop! Eight original hand-drawn animations react live '
+                'as WorkBuddy thinks, runs tools, asks for confirmation, and finishes tasks, with natural idle moments and '
+                'greetings. Just say \'open Dou desktop pet\' to set her up."',
+                metadata.splitlines(),
+            )
+            self.assertNotIn("python -B", text)
+            self.assertIn(guide, text)
             self.assertIn("All Rights Reserved", text)
             self.assertIn("LICENSE.md", text)
+            self.assertEqual((builder.SKILL_SOURCE / guide).read_bytes(), skill.read(f"dou-desktop-pet/{guide}"))
             self.assertEqual(builder.LICENSE_FILE.read_bytes(), skill.read("dou-desktop-pet/LICENSE.md"))
             self.assertEqual(builder.LICENSE_FILE.read_bytes(), (builder.SKILL_SOURCE / "LICENSE.md").read_bytes())
             self.assertEqual(self.manifest, json.loads(skill.read("dou-desktop-pet/release.json")))
