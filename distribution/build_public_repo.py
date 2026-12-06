@@ -20,6 +20,7 @@ STORE_ASSETS = DISTRIBUTION / "store-assets"
 RUNTIME_FILES = (
     "Program.cs",
     "PetStatus.cs",
+    "PetDialogue.cs",
     "PetArtwork.cs",
     "MotionPack.cs",
     "MotionSelfTest.cs",
@@ -68,7 +69,7 @@ FORBIDDEN_PATH_TOKENS = (
 )
 
 FORBIDDEN_TEXT_RE = re.compile(
-    r"\b(?:[c]odex|[c]laude|[g]pt-\S+|[o]pus|[g]emini|[a]ntigravity|[c]hatgpt|[o]penai)\b"
+    r"\b(?:[c]odex|[c]laude|[g]pt(?:-\S+)?|[o]pus|[g]emini|[a]ntigravity|[c]hat[g]pt|[o]penai)\b"
     r"|\x44:[/\\]|\x43:\\Users\\tianq|[提]示词|[局]部重绘|[审]片|"
     + "|".join(map(re.escape, PRIVATE_NAMES)),
     re.IGNORECASE,

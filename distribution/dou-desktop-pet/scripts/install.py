@@ -1,7 +1,7 @@
-"""Install one pinned Dou desktop-pet release; Python 3.10+, standard library only.
+"""Install one pinned Dou desktop-pet release; Python 3.8+, standard library only.
 
-This script downloads/validates/extracts files. It never runs downloaded code,
-edits WorkBuddy settings, changes execution policy, or creates startup entries.
+This script downloads, validates, and extracts files. Hook setup and a desktop
+launcher require explicit options. It never changes execution policy or startup entries.
 """
 from __future__ import annotations
 
@@ -14,6 +14,8 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import struct
+import subprocess
 import sys
 import tempfile
 from typing import BinaryIO
@@ -27,6 +29,9 @@ MAX_EXPANDED = 512 * 1024 * 1024
 MAX_MEMBER = 128 * 1024 * 1024
 MAX_MEMBERS = 2000
 RECEIPT = ".dou-install.json"
+SHORTCUT_RECEIPT = ".dou-desktop-shortcut.json"
+SHORTCUT_NAME = "启动兜学姐桌宠.lnk"
+LEGACY_SHORTCUT_NAME = "启动兜学姐桌宠.cmd"
 VERSION_PATTERN = r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}"
 REPO_PATTERN = r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}"
 REQUIRED = {
@@ -158,10 +163,11 @@ def download_archive(url: str, target: Path, *, allow_gitee: bool = False) -> No
 
 def download_from_manifest(manifest: dict, target: Path) -> str:
     errors = []
-    sources = [("GitHub", manifest["downloadUrl"], False)]
+    sources = []
     mirror_url = manifest.get("mirrorDownloadUrl")
     if mirror_url:
         sources.append(("Gitee", mirror_url, True))
+    sources.append(("GitHub", manifest["downloadUrl"], False))
     for name, url, allow_gitee in sources:
         downloaded = False
         try:
@@ -174,9 +180,10 @@ def download_from_manifest(manifest: dict, target: Path) -> str:
             if downloaded:
                 target.unlink(missing_ok=True)
             errors.append(f"{name} ({url}): {exc}")
-    manual_hint = f"Please download {manifest['assetName']} in a browser from {manifest['downloadUrl']}"
     if manifest.get("giteeReleasePage"):
-        manual_hint += f" or {manifest['giteeReleasePage']}"
+        manual_hint = f"Please download {manifest['assetName']} in a browser from {manifest['giteeReleasePage']} or {manifest['downloadUrl']}"
+    else:
+        manual_hint = f"Please download {manifest['assetName']} in a browser from {manifest['downloadUrl']}"
     manual_hint += ' and run install.py --archive "<ZIP路径>".'
     raise RuntimeError("Automatic download failed: " + "; ".join(errors) + ". " + manual_hint)
 
@@ -385,6 +392,289 @@ def install_verified_archive(manifest: dict, archive: zipfile.ZipFile, install_r
     }
 
 
+def try_reuse_installed(manifest: dict, install_root: Path) -> dict | None:
+    root = assert_no_links(install_root)
+    assert_no_links(root / "state")
+    version = manifest["version"]
+    versions = assert_no_links(root / "versions")
+    destination = assert_no_links(versions / version)
+    if not destination.exists():
+        return None
+    if not destination.is_dir():
+        raise ValueError("The version destination already exists and is not a directory.")
+    receipt = parse_json(assert_no_links(destination / RECEIPT).read_bytes())
+    files = receipt.get("files")
+    if (receipt.get("schemaVersion") != 1 or receipt.get("product") != PRODUCT
+            or receipt.get("version") != version or receipt.get("archiveSha256") != manifest["sha256"]
+            or not isinstance(files, dict) or not (REQUIRED | {"package.json"}) <= set(files)):
+        raise ValueError("An existing version has a different or missing installation receipt; no files were replaced.")
+    for name, record in files.items():
+        safe_relative(name)
+        if (not isinstance(record, dict) or not isinstance(record.get("bytes"), int)
+                or record["bytes"] < 0 or not isinstance(record.get("sha256"), str)
+                or not re.fullmatch(r"[0-9a-f]{64}", record["sha256"])):
+            raise ValueError(f"An installed receipt file record is invalid: {name}")
+    verify_existing(destination, files, manifest)
+    launchers = assert_no_links(root / "launchers" / version)
+    launcher_files = {"start-dou.cmd": launcher_bytes(version, False), "stop-dou.cmd": launcher_bytes(version, True)}
+    for name, data in launcher_files.items():
+        existing_launcher_matches(launchers / name, data)
+    launchers.mkdir(parents=True, exist_ok=True)
+    for name, data in launcher_files.items():
+        install_launcher(launchers / name, data)
+    return {
+        "version": version, "archiveSha256": manifest["sha256"],
+        "alreadyInstalled": True, "installedDirectory": str(destination),
+        "startLauncher": str(launchers / "start-dou.cmd"), "stopLauncher": str(launchers / "stop-dou.cmd"),
+        "stateDirectory": str(root / "state"), "bridgePath": str(destination / "tools" / "workbuddy_bridge.py"),
+        "downloadPerformed": False,
+    }
+
+
+def configure_installed_hooks(bridge: Path, state_dir: Path, settings_path: Path, install: bool) -> dict:
+    bridge = assert_no_links(bridge)
+    executable = Path(sys.executable)
+    if executable.name.casefold() == "pythonw.exe" and executable.with_name("python.exe").is_file():
+        executable = executable.with_name("python.exe")
+    operation = "--install-hooks" if install else "--uninstall-hooks"
+    result = subprocess.run([str(executable), "-I", "-S", str(bridge), operation,
+                             "--state-dir", str(state_dir), "--settings", str(settings_path)],
+                            capture_output=True, text=True, encoding="utf-8", timeout=15,
+                            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+    if result.returncode:
+        raise ValueError("WorkBuddy hook setup failed: " + result.stderr.strip())
+    summary = parse_json(result.stdout.encode("utf-8"))
+    if (summary.get("hooksInstalled") is not install
+            or not isinstance(summary.get("hooksSettingsPath"), str)):
+        raise ValueError("The installed bridge did not return a valid hook setup summary.")
+    return {"hooksInstalled": install, "hooksSettingsPath": summary["hooksSettingsPath"],
+            "hooksChanged": summary.get("changed", False)}
+
+
+def find_installed_bridge(install_root: Path) -> Path:
+    root = assert_no_links(install_root)
+    versions = assert_no_links(root / "versions")
+    candidates = sorted(versions.glob("*/tools/workbuddy_bridge.py"), key=lambda path: path.stat().st_mtime, reverse=True)
+    for bridge in candidates:
+        bridge = assert_no_links(bridge)
+        try:
+            receipt = parse_json(assert_no_links(bridge.parent.parent / RECEIPT).read_bytes())
+            record = receipt.get("files", {}).get("tools/workbuddy_bridge.py", {})
+            if (receipt.get("schemaVersion") == 1 and receipt.get("product") == PRODUCT
+                    and bridge.is_file() and bridge.stat().st_size == record.get("bytes")
+                    and digest_file(bridge) == record.get("sha256")):
+                return bridge
+        except (OSError, ValueError, AttributeError):
+            continue
+    raise ValueError("No verified installed bridge was found. Install a current package before configuring hooks.")
+
+
+def desktop_directory() -> Path:
+    if os.name != "nt":
+        raise ValueError("Pass --shortcut-dir explicitly when creating a desktop launcher outside Windows.")
+    import ctypes
+
+    directory = ctypes.create_unicode_buffer(32768)
+    result = ctypes.windll.shell32.SHGetFolderPathW(None, 0x0010, None, 0, directory)
+    if result != 0:
+        raise OSError("Windows did not return the desktop directory.")
+    return Path(directory.value)
+
+
+def command_encoding() -> str:
+    if os.name != "nt":
+        return "utf-8"
+    import ctypes
+
+    return "cp" + str(ctypes.windll.kernel32.GetOEMCP())
+
+
+def short_command_path(path: Path) -> str:
+    if os.name != "nt":
+        return str(path)
+    import ctypes
+
+    size = ctypes.windll.kernel32.GetShortPathNameW(str(path), None, 0)
+    if not size:
+        return str(path)
+    buffer = ctypes.create_unicode_buffer(size)
+    written = ctypes.windll.kernel32.GetShortPathNameW(str(path), buffer, size)
+    return buffer.value if 0 < written < size else str(path)
+
+
+def shortcut_bytes(start_launcher: Path) -> bytes:
+    encoding = command_encoding()
+    value = str(start_launcher)
+    if any(char in value for char in ('"', "\r", "\n", "\0")):
+        raise ValueError("The launcher path contains unsupported command characters.")
+    try:
+        value.encode(encoding)
+        encodable = True
+    except UnicodeEncodeError:
+        encodable = False
+    if not encodable or "%" in value:
+        alternative = short_command_path(start_launcher)
+        try:
+            alternative.encode(encoding)
+        except UnicodeEncodeError as exc:
+            raise ValueError("Windows could not provide a command-page-compatible launcher path.") from exc
+        value = alternative
+    # CALL expands a batch command twice; preserve literal percent signs in paths.
+    value = value.replace("%", "%%%%")
+    return ('@echo off\r\ncall "' + value + '"\r\n').encode(encoding)
+
+
+def write_atomic_bytes(target: Path, data: bytes) -> None:
+    descriptor, name = tempfile.mkstemp(prefix=".dou-write-", dir=target.parent)
+    temporary = Path(name)
+    try:
+        with os.fdopen(descriptor, "wb") as output:
+            output.write(data)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _counted_unicode(text: str) -> bytes:
+    raw = text.encode("utf-16-le")
+    return struct.pack("<H", len(raw) // 2) + raw
+
+
+def _item_id(payload: bytes) -> bytes:
+    if len(payload) % 2:
+        payload += b"\x00"
+    return struct.pack("<H", len(payload) + 2) + payload
+
+
+def _windows_idlist(target: Path) -> bytes:
+    parts = target.parts
+    if not parts:
+        return b""
+    drive = parts[0].replace("/", "\\")
+    if len(drive) < 2 or drive[1] != ":":
+        return b""
+    if not drive.endswith("\\"):
+        drive += "\\"
+    my_computer = bytes.fromhex("E04FD020EA3A6910A2D808002B30309D")
+    items = [
+        _item_id(b"\x1F\x50" + my_computer),
+        _item_id(b"\x2F" + drive.encode("ascii", errors="ignore").ljust(22, b"\x00")[:22]),
+    ]
+    segments = parts[1:]
+    for index, segment in enumerate(segments):
+        is_file = index == len(segments) - 1
+        kind = 0x32 if is_file else 0x31
+        attrs = 0x20 if is_file else 0x10
+        short_name = segment.encode("ascii", errors="replace").replace(b"?", b"_")[:12] + b"\x00"
+        if len(short_name) % 2:
+            short_name += b"\x00"
+        prefix = struct.pack("<BBIHHH", kind, 0, 0, 0, 0, attrs) + short_name
+        first_ext_offset = 2 + len(prefix)
+        u16_name = segment.encode("utf-16-le") + b"\x00\x00"
+        ext_body = (struct.pack("<HIHHHHI", 0x0003, 0xBEEF0004, 0, 0, 0, 0, 0x0014)
+                    + u16_name + struct.pack("<H", first_ext_offset))
+        ext = struct.pack("<H", len(ext_body) + 2) + ext_body
+        items.append(_item_id(prefix + ext))
+    return b"".join(items) + b"\x00\x00"
+
+
+def _ansi_path_bytes(text: str) -> bytes:
+    encoding = "mbcs" if os.name == "nt" else "latin-1"
+    return text.encode(encoding, errors="replace")
+
+
+def windows_shortcut_bytes(executable: Path, motions: Path, state_dir: Path,
+                           description: str = "启动兜学姐桌宠") -> bytes:
+    for item in (executable, motions, state_dir):
+        value = str(item)
+        if any(char in value for char in ('"', "\r", "\n", "\0")):
+            raise ValueError("The shortcut path contains unsupported characters.")
+    target_str = str(executable)
+    working_str = str(executable.parent)
+    arguments = f'--motion-pack "{motions}" --state-dir "{state_dir}"'
+    idlist = _windows_idlist(executable)
+    # LinkFlags: HasLinkInfo | HasName | HasWorkingDir | HasArguments | HasIconLocation | IsUnicode
+    flags = 0x02 | 0x04 | 0x10 | 0x20 | 0x40 | 0x80
+    if idlist:
+        flags |= 0x01  # HasLinkTargetIDList
+    else:
+        flags |= 0x200  # HasExpString fallback when PIDL is unavailable
+    clsid = bytes.fromhex("0114020000000000C000000000000046")
+    header = struct.pack(
+        "<I16sIIQQQIIIHHII",
+        0x4C, clsid, flags, 0x20,
+        0, 0, 0, 0,
+        0,  # IconIndex 0 inside DouDesktopPet.exe
+        1,  # SW_SHOWNORMAL
+        0, 0, 0, 0,
+    )
+    idlist_section = struct.pack("<H", len(idlist)) + idlist if idlist else b""
+
+    target_ansi = _ansi_path_bytes(target_str) + b"\x00"
+    target_u16 = target_str.encode("utf-16-le") + b"\x00\x00"
+    volume_id = struct.pack("<IIIIB", 17, 3, 0, 16, 0)
+    link_info_header_size = 36
+    vol_offset = link_info_header_size
+    local_base_offset = vol_offset + len(volume_id)
+    common_suffix_offset = local_base_offset + len(target_ansi)
+    local_base_u_offset = common_suffix_offset + 1
+    common_suffix_u_offset = local_base_u_offset + len(target_u16)
+    link_info_size = common_suffix_u_offset + 2
+    link_info = struct.pack(
+        "<IIIIIIIII",
+        link_info_size, link_info_header_size, 0x01,
+        vol_offset, local_base_offset, 0, common_suffix_offset,
+        local_base_u_offset, common_suffix_u_offset,
+    ) + volume_id + target_ansi + b"\x00" + target_u16 + b"\x00\x00"
+
+    string_data = (
+        _counted_unicode(description)
+        + _counted_unicode(working_str)
+        + _counted_unicode(arguments)
+        + _counted_unicode(target_str)
+    )
+    extra = b""
+    if not idlist:
+        ansi_buf = _ansi_path_bytes(target_str)[:259].ljust(260, b"\x00")
+        u16_buf = target_str.encode("utf-16-le")[:518].ljust(520, b"\x00")
+        extra = struct.pack("<II", 788, 0xA0000001) + ansi_buf + u16_buf
+    return header + idlist_section + link_info + string_data + extra + struct.pack("<I", 0)
+
+
+def install_desktop_shortcut(result: dict, shortcut_dir: Path | None = None) -> str:
+    directory = assert_no_links(shortcut_dir if shortcut_dir is not None else desktop_directory())
+    target = assert_no_links(directory / SHORTCUT_NAME)
+    installed_dir = assert_no_links(Path(result["installedDirectory"]))
+    state_dir = assert_no_links(Path(result["stateDirectory"]))
+    root = assert_no_links(installed_dir.parents[1])
+    receipt_path = assert_no_links(root / SHORTCUT_RECEIPT)
+    data = windows_shortcut_bytes(installed_dir / "runtime" / "DouDesktopPet.exe",
+                                  installed_dir / "art" / "motions", state_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    receipt = parse_json(receipt_path.read_bytes()) if receipt_path.is_file() else {}
+    previous = target.read_bytes() if target.is_file() else None
+    if target.exists() and previous != data:
+        if (receipt.get("product") != PRODUCT or receipt.get("shortcutPath") != str(target)
+                or receipt.get("sha256") != hashlib.sha256(previous or b"").hexdigest()):
+            raise ValueError("An unrelated or modified desktop launcher already exists; no shortcut was replaced.")
+        if target.read_bytes() != previous:
+            raise ValueError("The desktop launcher changed during setup; no shortcut was replaced.")
+        write_atomic_bytes(target, data)
+    else:
+        install_launcher(target, data)
+    legacy = assert_no_links(directory / LEGACY_SHORTCUT_NAME)
+    if (legacy.is_file() and receipt.get("product") == PRODUCT and receipt.get("shortcutPath") == str(legacy)
+            and receipt.get("sha256") == hashlib.sha256(legacy.read_bytes()).hexdigest()):
+        legacy.unlink(missing_ok=True)
+    receipt_data = json_bytes({"schemaVersion": 1, "product": PRODUCT,
+                              "shortcutPath": str(target), "sha256": hashlib.sha256(data).hexdigest()})
+    if not receipt_path.is_file() or receipt_path.read_bytes() != receipt_data:
+        write_atomic_bytes(receipt_path, receipt_data)
+    return str(target)
+
+
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -393,23 +683,48 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--manifest", type=Path, default=Path(__file__).resolve().parents[1] / "release.json")
     parser.add_argument("--archive", type=Path, help="Explicit offline/local test ZIP; its pinned SHA-256 is still required.")
     parser.add_argument("--install-root", type=Path, default=Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "DouDesktopPet")
+    hook_options = parser.add_mutually_exclusive_group()
+    hook_options.add_argument("--install-hooks", action="store_true", help="Merge the installed bridge into WorkBuddy hooks.")
+    hook_options.add_argument("--uninstall-hooks", action="store_true", help="Remove only this bridge's WorkBuddy hooks.")
+    parser.add_argument("--settings-path", type=Path, help="WorkBuddy settings JSON; defaults to ~/.workbuddy/settings.json.")
+    parser.add_argument("--desktop-shortcut", action="store_true", help="Create a desktop command launcher.")
+    parser.add_argument("--shortcut-dir", type=Path, help="Override the desktop destination when --desktop-shortcut is used.")
     args = parser.parse_args(argv)
     try:
+        settings_path = (args.settings_path or Path.home() / ".workbuddy" / "settings.json").expanduser().resolve()
+        if args.uninstall_hooks and args.archive is None and not args.desktop_shortcut:
+            root = assert_no_links(args.install_root)
+            result = {"downloadPerformed": False}
+            if not settings_path.exists():
+                result.update(hooksInstalled=False, hooksSettingsPath=str(settings_path), hooksChanged=False)
+            else:
+                result.update(configure_installed_hooks(find_installed_bridge(root), root / "state", settings_path, False))
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
         manifest = read_manifest(args.manifest)
         if args.archive:
             result = install_archive(manifest, args.archive, args.install_root)
         else:
             if manifest["mode"] != "github-release":
                 raise ValueError("This skill is a local test build. Pass --archive explicitly; no remote URL is configured.")
-            with tempfile.TemporaryDirectory(prefix="dou-release-download-") as temporary:
-                source = Path(temporary) / manifest["assetName"]
-                download_source = download_from_manifest(manifest, source)
-                result = install_archive(manifest, source, args.install_root)
-                result["downloadPerformed"] = True
-                result["downloadSource"] = download_source
+            reused = try_reuse_installed(manifest, args.install_root)
+            if reused is not None:
+                result = reused
+            else:
+                with tempfile.TemporaryDirectory(prefix="dou-release-download-") as temporary:
+                    source = Path(temporary) / manifest["assetName"]
+                    download_source = download_from_manifest(manifest, source)
+                    result = install_archive(manifest, source, args.install_root)
+                    result["downloadPerformed"] = True
+                    result["downloadSource"] = download_source
+        if args.install_hooks or args.uninstall_hooks:
+            result.update(configure_installed_hooks(Path(result["bridgePath"]), Path(result["stateDirectory"]),
+                                                    settings_path, args.install_hooks))
+        if args.desktop_shortcut:
+            result["desktopShortcut"] = install_desktop_shortcut(result, args.shortcut_dir)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
-    except (OSError, ValueError, KeyError, zipfile.BadZipFile, RuntimeError) as exc:
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile, RuntimeError, subprocess.SubprocessError) as exc:
         print(f"Install failed: {exc}", file=sys.stderr)
         return 1
 

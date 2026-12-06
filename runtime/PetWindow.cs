@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
@@ -20,40 +21,70 @@ namespace DouDesktopPet
         private const int WsExTopmost = 0x00000008;
         private const int WsExToolWindow = 0x00000080;
         private const int WsExLayered = 0x00080000;
-        private const int WsExNoActivate = 0x08000000;
-        private const int WmMouseActivate = 0x0021;
+        private const int WmActivate = 0x0006;
+        private const int WmSetCursor = 0x0020;
+        private const int HtClient = 1;
+        private const int IdcArrow = 32512;
+        private const int IdcHand = 32649;
+        private const int IdcSizeAll = 32646;
         private const int WmClose = 0x0010;
         private const int WmDisplayChange = 0x007e;
         private const int WmMouseMove = 0x0200;
         private const int WmLeftDown = 0x0201;
         private const int WmLeftUp = 0x0202;
         private const int WmLeftDoubleClick = 0x0203;
+        private const int WmRightDown = 0x0204;
         private const int WmRightUp = 0x0205;
+        private const int WmCaptureChanged = 0x0215;
         private const int WmMouseLeave = 0x02a3;
+        private const int MkLButton = 0x0001;
+        private const int WaInactive = 0;
         private const uint SwpNoSize = 0x0001;
         private const uint SwpNoMove = 0x0002;
         private const uint SwpNoZOrder = 0x0004;
         private const uint SwpNoActivate = 0x0010;
         private const uint SwpShowWindow = 0x0040;
         private const int MenuGraceMs = 450;
-        private const string Greeting = "嗨～需要帮忙随时叫我";
+        private static readonly HashSet<string> GenericStatusMessages = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "等你开始新的任务", "已接入 WorkBuddy，等你开工", "收到啦，陪你一起想",
+            "正在使用工具，陪你忙一会儿", "刚才的工具出了点问题，等后续处理", "工具已返回，继续处理中",
+            "需要你在 WorkBuddy 中处理授权", "这次工具授权未通过，等待后续处理", "WorkBuddy 正在等你的回应",
+            "我在这里，随时陪你开工", "收到一条 WorkBuddy 通知", "回复结束啦，去看看结果吧",
+            "这轮回复出现异常，请看 WorkBuddy", "会话已结束，等你下次来", "有多个 WorkBuddy 任务正在进行",
+            "等待 WorkBuddy 事件", "状态格式无效，等待新事件", "状态暂不可读，等待新事件", "歇一会儿，等你随时叫我",
+            "来啦来啦，今天一起搞定什么？", "收到！让我想想怎么拆解最顺手…", "动手干活啦，进度我帮你盯着~",
+            "火力全开！好几个活一起冲刺中~", "呼唤本尊！WorkBuddy 等你点确认~", "搞定啦！快去看看新鲜结果吧~",
+            "哎呀刚才卡壳了，去看看啥情况吧~", "我就安静蹲在桌角，随时陪你开工~",
+            "这次授权没通过，我们再想想别的办法~", "状态有点迷糊，歇会儿等你叫我~",
+            "状态文件正忙，等会儿再看~", "歇一会儿，随时等你发号施令~",
+            "铛铛！兜学姐闪亮登场，今天冲哪项？", "收到！大脑 CPU 疯狂冒烟运转中…",
+            "开工干活！键盘敲出火星子啦~", "火力全开！抱紧本子百米冲刺中~",
+            "呼唤本尊！WorkBuddy 举手等你翻牌~", "搞定收工！新鲜成果已出炉，快去查收~",
+            "哎呀绊了一跤，快回窗口瞅瞅报错~", "我就安静蹲在桌角，随时等你召唤~",
+            PetDialogue.QuietIdle
+        };
 
         private readonly PetArtwork artwork;
         private readonly MotionPack motionPack;
         private readonly MotionPlayback motion;
         private readonly StatusFile statusFile;
         private readonly WaitHandle stopRequest;
+        private readonly WaitHandle wakeRequest;
         private readonly DisplaySizeRequests sizeRequests;
         private readonly string stateDirectory;
         private readonly int pid;
         private readonly PetPreferences preferences;
         private readonly Size sourceSize;
         private readonly Timer pollTimer = new Timer { Interval = 400 };
-        private readonly Timer dragTimer = new Timer { Interval = 16 };
         private readonly Timer animationTimer = new Timer { Interval = 16 };
         private readonly Timer clickTimer = new Timer { Interval = SystemInformation.DoubleClickTime };
         private readonly Timer menuTimer = new Timer { Interval = 40 };
         private readonly Stopwatch clock = new Stopwatch();
+        private readonly Random idleBubbleRandom = new Random();
+        private readonly IntPtr cursorArrow;
+        private readonly IntPtr cursorHand;
+        private readonly IntPtr cursorSizeAll;
         private PetLayout layout;
         private LayeredSurface surface;
         private NotifyIcon tray;
@@ -67,17 +98,25 @@ namespace DouDesktopPet
         private Rectangle menuBounds;
         private int menuHover = -1;
         private long menuOutsideSince = -1;
-        private bool menuButtonDown;
         private Point location;
         private Point dragCursorOrigin;
         private Point dragWindowOrigin;
         private Point lastPressedPoint;
+        private bool pressing;
         private bool dragging;
         private bool secondClick;
         private Point firstClick;
         private long firstClickAt;
-        private long greetingUntil;
-        private bool showGreetingBubble;
+        private string temporaryBubbleText;
+        private long temporaryBubbleUntil;
+        private long directInteractionUntil;
+        private string followBubbleText = PetDialogue.QuietIdle;
+        private int pendingStatusBubbleDuration;
+        private long lastIdleBubbleAt = -20000;
+        private long lastWorkBubbleAt = -12000;
+        private long lastRespondedBubbleAt = -10000;
+        private string lastWorkToolLabel;
+        private string lastWorkTaskTitle;
         private PetStatus status;
         private int lastActionIndex = -1;
         private int lastAtlasFrame = -1;
@@ -86,8 +125,11 @@ namespace DouDesktopPet
         private long lastInfoWriteMs;
 
         internal PetWindow(PetArtwork artwork, MotionPack motionPack, StatusFile statusFile, string stateDirectory,
-            WaitHandle stopRequest, int? sizeOverride, DisplaySizeRequests sizeRequests)
+            WaitHandle stopRequest, int? sizeOverride, DisplaySizeRequests sizeRequests, WaitHandle wakeRequest = null)
         {
+            cursorArrow = LoadCursor(IntPtr.Zero, new IntPtr(IdcArrow));
+            cursorHand = LoadCursor(IntPtr.Zero, new IntPtr(IdcHand));
+            cursorSizeAll = LoadCursor(IntPtr.Zero, new IntPtr(IdcSizeAll));
             this.artwork = artwork;
             this.motionPack = motionPack;
             if (motionPack != null)
@@ -95,6 +137,7 @@ namespace DouDesktopPet
             this.statusFile = statusFile;
             this.stateDirectory = stateDirectory;
             this.stopRequest = stopRequest;
+            this.wakeRequest = wakeRequest;
             this.sizeRequests = sizeRequests;
             using (Process process = Process.GetCurrentProcess())
                 pid = process.Id;
@@ -103,14 +146,28 @@ namespace DouDesktopPet
             layout = new PetLayout(sizeOverride ?? preferences.DisplaySize, sourceSize);
             surface = new LayeredSurface(layout.WindowSize);
             pollTimer.Tick += PollStatus;
-            dragTimer.Tick += DragTick;
             animationTimer.Tick += Animate;
             clickTimer.Tick += delegate { CommitSingleClick(); };
             menuTimer.Tick += delegate { CheckMenuCursor(); };
         }
 
-        private bool Interacting { get { return greetingUntil > 0 || (motion != null && motion.Interacting); } }
-        private bool BubbleOnScreen { get { return preferences.BubbleVisible || (Interacting && showGreetingBubble); } }
+        private bool Interacting
+        {
+            get { return dragging || (motion != null ? motion.Interacting : directInteractionUntil > clock.ElapsedMilliseconds); }
+        }
+        private bool DirectInteractionActive { get { return Interacting || directInteractionUntil > clock.ElapsedMilliseconds; } }
+        private bool TemporaryBubbleActive { get { return temporaryBubbleUntil > clock.ElapsedMilliseconds; } }
+        private bool BubbleOnScreen { get { return preferences.BubbleVisible || TemporaryBubbleActive || dragging; } }
+        private bool Previewing { get { return motion != null && motion.Mode != "follow-state"; } }
+        private string BubbleText
+        {
+            get
+            {
+                if (Previewing)
+                    return motion.Action.Name + "（" + (motion.ActionIndex + 1) + "/" + motionPack.Actions.Length + "）";
+                return dragging || TemporaryBubbleActive ? temporaryBubbleText : followBubbleText;
+            }
+        }
 
         internal void ShowPet()
         {
@@ -128,10 +185,14 @@ namespace DouDesktopPet
             clock.Start();
             if (motion != null)
                 motion.Follow(status, utcNow, clock.ElapsedMilliseconds);
+            int initialDuration;
+            followBubbleText = StatusDialogue(status, utcNow, out initialDuration);
+            RecordStatusBubble(status, clock.ElapsedMilliseconds);
+            ShowTemporaryBubble(PetDialogue.NextStartup(), 6500, clock.ElapsedMilliseconds);
             CreateHandle(new CreateParams
             {
                 Caption = "兜学姐", Style = WsPopup,
-                ExStyle = WsExLayered | WsExNoActivate | WsExToolWindow | WsExTopmost,
+                ExStyle = WsExLayered | WsExToolWindow | WsExTopmost,
                 X = location.X, Y = location.Y, Width = layout.WindowSize.Width, Height = layout.WindowSize.Height
             });
             Draw();
@@ -158,27 +219,152 @@ namespace DouDesktopPet
                 Application.ExitThread();
                 return;
             }
-            int? requestedSize = dragTimer.Enabled ? null : sizeRequests.Take();
+            if (wakeRequest != null && wakeRequest.WaitOne(0))
+            {
+                CloseMenu();
+                BringToTop();
+                BeginWake();
+            }
+            int? requestedSize = pressing ? null : sizeRequests.Take();
             if (requestedSize.HasValue && requestedSize.Value != layout.DisplaySize)
             {
                 CloseMenu();
                 SetDisplaySize(requestedSize.Value, false);
             }
-            if (preferenceWritePending && !dragTimer.Enabled && clock.ElapsedMilliseconds >= nextPreferenceRetry)
+            if (preferenceWritePending && !pressing && clock.ElapsedMilliseconds >= nextPreferenceRetry)
                 FlushPreferences();
             DateTimeOffset utcNow = DateTimeOffset.UtcNow;
             PetStatus next = statusFile.Read(utcNow);
-            bool contentChanged = status.State != next.State || status.Message != next.Message;
-            if (contentChanged || status.UpdatedAt != next.UpdatedAt || status.Event != next.Event ||
-                status.ActiveSessionCount != next.ActiveSessionCount || status.ActiveToolCount != next.ActiveToolCount)
+            bool contentChanged = StatusContentChanged(status, next);
+            bool statusChanged = contentChanged || status.UpdatedAt != next.UpdatedAt || status.Event != next.Event;
+            bool activityChanged = status.ActiveSessionCount != next.ActiveSessionCount ||
+                status.ActiveToolCount != next.ActiveToolCount;
+            long now = clock.ElapsedMilliseconds;
+            bool refreshDialogue = ShouldRefreshDialogue(status, next, now - lastWorkBubbleAt,
+                lastWorkTaskTitle, lastWorkToolLabel, now - lastRespondedBubbleAt);
+            if (statusChanged || activityChanged)
                 infoPending = true;
             status = next;
-            long now = clock.ElapsedMilliseconds;
             bool actionChanged = motion != null && motion.FollowStatus(status, utcNow, now);
-            if ((contentChanged && BubbleOnScreen) || actionChanged)
+            bool bubbleChanged = false;
+            if (refreshDialogue)
+            {
+                int duration;
+                followBubbleText = StatusDialogue(status, utcNow, out duration);
+                RecordStatusBubble(status, now);
+                pendingStatusBubbleDuration = 0;
+                if (!Previewing)
+                {
+                    if (DirectInteractionActive)
+                        pendingStatusBubbleDuration = duration;
+                    else
+                    {
+                        if (duration > 0)
+                            ShowTemporaryBubble(followBubbleText, duration, now);
+                        else
+                            temporaryBubbleUntil = 0;
+                        bubbleChanged = true;
+                    }
+                }
+            }
+            if ((contentChanged && BubbleOnScreen) || actionChanged || bubbleChanged)
                 Draw();
-            if (infoPending || actionChanged || (motion != null && now - lastInfoWriteMs >= 1000))
+            if (infoPending || actionChanged || bubbleChanged || (motion != null && now - lastInfoWriteMs >= 1000))
                 ReportChange();
+        }
+
+        private static bool IsBusy(PetStatus current)
+        {
+            return current.ActiveSessionCount > 1 || current.ActiveToolCount >= 2;
+        }
+
+        private static bool IsWorkState(PetStatus current)
+        {
+            return current.State == "thinking" || current.State == "working";
+        }
+
+        private static string WorkToolLabel(PetStatus current)
+        {
+            return String.IsNullOrWhiteSpace(current.ToolName) ? null : PetDialogue.DescribeTool(current.ToolName);
+        }
+
+        private static bool StatusContentChanged(PetStatus current, PetStatus next)
+        {
+            bool contextChanged = current.TaskTitle != next.TaskTitle || current.ToolName != next.ToolName;
+            return current.State != next.State || current.Message != next.Message || contextChanged;
+        }
+
+        internal static bool ShouldRefreshDialogue(PetStatus current, PetStatus next, long elapsed,
+            string shownTaskTitle, string shownToolLabel, long respondedElapsed)
+        {
+            bool statusChanged = StatusContentChanged(current, next) || current.UpdatedAt != next.UpdatedAt ||
+                current.Event != next.Event;
+            bool busyChanged = IsBusy(current) != IsBusy(next);
+            if (IsWorkState(current) && IsWorkState(next))
+            {
+                if (busyChanged)
+                    return true;
+                string nextToolLabel = WorkToolLabel(next);
+                return nextToolLabel != shownToolLabel && elapsed >= (nextToolLabel == null ? 4500 : 3500);
+            }
+            if (current.State == "responded" && next.State == "responded" && current.TaskTitle == next.TaskTitle &&
+                respondedElapsed < 5000)
+                return false;
+            return statusChanged || busyChanged;
+        }
+
+        private void RecordStatusBubble(PetStatus current, long now)
+        {
+            if (IsWorkState(current))
+            {
+                lastWorkBubbleAt = now;
+                lastWorkTaskTitle = current.TaskTitle;
+                lastWorkToolLabel = WorkToolLabel(current);
+            }
+            if (current.State == "responded")
+                lastRespondedBubbleAt = now;
+        }
+
+        internal static string StatusDialogue(PetStatus current, DateTimeOffset utcNow, out int duration)
+        {
+            duration = 0;
+            string text;
+            if (current.IsGreetingAt(utcNow))
+            {
+                duration = 6500;
+                text = PetDialogue.NextStartup();
+            }
+            else
+            {
+                switch (current.State)
+                {
+                    case "thinking": duration = 8000; text = PetDialogue.NextThinking(current.TaskTitle); break;
+                    case "working":
+                        duration = 8000;
+                        text = IsBusy(current) ? PetDialogue.NextBusy(current.TaskTitle, current.ToolName) :
+                            PetDialogue.NextWorking(current.TaskTitle, current.ToolName);
+                        break;
+                    case "waiting_user": duration = 12000; text = PetDialogue.NextWaitingUser(current.TaskTitle); break;
+                    case "responded": duration = 16000; text = PetDialogue.NextResponded(current.TaskTitle); break;
+                    case "error": duration = 8000; text = PetDialogue.NextError(current.TaskTitle); break;
+                    default: text = PetDialogue.NextQuietIdle(); break;
+                }
+            }
+            if (current.State != "stale" && current.State != "missing" &&
+                !String.IsNullOrWhiteSpace(current.Message) && !GenericStatusMessages.Contains(current.Message))
+            {
+                if (duration == 0)
+                    duration = 6500;
+                return current.Message;
+            }
+            return text;
+        }
+
+        private void ShowTemporaryBubble(string text, int duration, long now)
+        {
+            temporaryBubbleText = text;
+            temporaryBubbleUntil = now + duration;
+            animationTimer.Start();
         }
 
         private void Animate(object sender, EventArgs args)
@@ -186,12 +372,40 @@ namespace DouDesktopPet
             animationTickCount++;
             long now = clock.ElapsedMilliseconds;
             bool changed = motion != null && motion.Update(now);
-            if (greetingUntil > 0 && now >= greetingUntil)
+            if (pendingStatusBubbleDuration > 0 && !DirectInteractionActive && !Previewing)
             {
-                greetingUntil = 0;
+                ShowTemporaryBubble(followBubbleText, pendingStatusBubbleDuration, now);
+                RecordStatusBubble(status, now);
+                pendingStatusBubbleDuration = 0;
                 changed = true;
-                if (motion == null)
-                    animationTimer.Stop();
+            }
+            if (motion != null && motion.ConsumeIdleActivityStarted())
+            {
+                string idleLine = PetDialogue.NextIdle(motion.Action.Id, DateTime.Now);
+                followBubbleText = idleLine;
+                if (!preferences.BubbleVisible && !Previewing && !DirectInteractionActive && !TemporaryBubbleActive &&
+                    now - lastIdleBubbleAt >= 15000 && idleBubbleRandom.Next(4) != 0)
+                {
+                    ShowTemporaryBubble(idleLine, 6500, now);
+                    lastIdleBubbleAt = now;
+                }
+                changed = true;
+            }
+            if (motion != null && motion.ConsumeWorkActivityChanged())
+            {
+                string workLine = PetDialogue.NextForWorkAction(motion.Action.Id, status.TaskTitle, status.ToolName);
+                followBubbleText = workLine;
+                if (!Previewing && !Interacting)
+                {
+                    ShowTemporaryBubble(workLine, 6500, now);
+                    RecordStatusBubble(status, now);
+                }
+                changed = true;
+            }
+            if (temporaryBubbleUntil > 0 && now >= temporaryBubbleUntil)
+            {
+                temporaryBubbleUntil = 0;
+                changed = true;
             }
             if (changed)
             {
@@ -200,6 +414,8 @@ namespace DouDesktopPet
             }
             else if (motion != null && (motion.ActionIndex != lastActionIndex || CurrentFrame(now) != lastAtlasFrame))
                 Draw();
+            if (motion == null && !TemporaryBubbleActive && !DirectInteractionActive && pendingStatusBubbleDuration == 0)
+                animationTimer.Stop();
         }
 
         private int CurrentFrame(long now)
@@ -210,12 +426,20 @@ namespace DouDesktopPet
         protected override void WndProc(ref Message message)
         {
             Point cursor = ClientCoordinates(message.LParam);
-            Point screen = new Point(location.X + cursor.X, location.Y + cursor.Y);
             switch (message.Msg)
             {
-                case WmMouseActivate:
-                    message.Result = new IntPtr(3); // MA_NOACTIVATE
-                    return;
+                case WmSetCursor:
+                    if ((message.LParam.ToInt32() & 0xFFFF) == HtClient)
+                    {
+                        SetCursor(dragging ? cursorSizeAll : (!menuBounds.IsEmpty && menuHover >= 0 ? cursorHand : cursorArrow));
+                        message.Result = new IntPtr(1);
+                        return;
+                    }
+                    break;
+                case WmActivate:
+                    if ((message.WParam.ToInt64() & 0xFFFF) == WaInactive)
+                        CloseMenu();
+                    break;
                 case WmClose:
                     Application.ExitThread();
                     return;
@@ -234,19 +458,27 @@ namespace DouDesktopPet
                 case WmLeftDown:
                 case WmLeftDoubleClick:
                     if (menuBounds.IsEmpty)
-                        BeginPress(screen);
+                        BeginPress(Cursor.Position);
                     else if (!menuBounds.Contains(cursor))
                         CloseMenu();
                     return;
                 case WmLeftUp:
-                    if (dragTimer.Enabled)
-                        FinishPress(screen, true);
+                    if (pressing)
+                        FinishPress(Cursor.Position, true);
                     else if (!menuBounds.IsEmpty)
                         ChooseMenuItem(MenuItemAt(cursor));
                     return;
+                case WmCaptureChanged:
+                    if (pressing)
+                        FinishPress(lastPressedPoint, false);
+                    return;
+                case WmRightDown:
+                    if (pressing)
+                        FinishPress(Cursor.Position, false);
+                    return;
                 case WmRightUp:
-                    if (dragTimer.Enabled)
-                        FinishPress(screen, false);
+                    if (pressing)
+                        FinishPress(Cursor.Position, false);
                     clickTimer.Stop();
                     if (menuBounds.IsEmpty)
                         OpenMenu(cursor);
@@ -254,8 +486,13 @@ namespace DouDesktopPet
                         CloseMenu();
                     return;
                 case WmMouseMove:
-                    if (dragTimer.Enabled && (message.WParam.ToInt64() & 1) != 0)
-                        TrackDrag(screen);
+                    if (pressing)
+                    {
+                        if ((message.WParam.ToInt64() & MkLButton) != 0)
+                            TrackDrag(Cursor.Position);
+                        else
+                            FinishPress(Cursor.Position, true);
+                    }
                     if (!menuBounds.IsEmpty && menuHover != MenuItemAt(cursor))
                     {
                         menuHover = MenuItemAt(cursor);
@@ -278,26 +515,12 @@ namespace DouDesktopPet
             if (clickTimer.Enabled && !secondClick)
                 CommitSingleClick();
             clickTimer.Stop();
+            pressing = true;
+            dragging = false;
             dragCursorOrigin = screen;
             lastPressedPoint = screen;
             dragWindowOrigin = location;
-            dragging = false;
             SetCapture(Handle);
-            dragTimer.Start();
-        }
-
-        private static bool LeftButtonDown()
-        {
-            return (GetAsyncKeyState(SystemInformation.MouseButtonsSwapped ? 0x02 : 0x01) & 0x8000) != 0;
-        }
-
-        private void DragTick(object sender, EventArgs args)
-        {
-            Point cursor = Cursor.Position;
-            if (LeftButtonDown())
-                TrackDrag(cursor);
-            else
-                FinishPress(lastPressedPoint, true);
         }
 
         private void TrackDrag(Point cursor)
@@ -307,20 +530,47 @@ namespace DouDesktopPet
             long dy = (long)cursor.Y - dragCursorOrigin.Y;
             if (!dragging && dx * dx + dy * dy < 25)
                 return;
-            dragging = true;
+            bool beganDrag = !dragging;
+            if (beganDrag)
+            {
+                dragging = true;
+                long now = clock.ElapsedMilliseconds;
+                if (motion != null)
+                    motion.StartDrag(now);
+                directInteractionUntil = 0;
+                ShowTemporaryBubble(PetDialogue.NextDrag(), 4500, now);
+                SetCursor(cursorSizeAll);
+            }
             Move(new Point(dragWindowOrigin.X + (int)dx, dragWindowOrigin.Y + (int)dy));
+            if (beganDrag)
+            {
+                Draw();
+                ReportChange();
+            }
         }
 
         private void FinishPress(Point screen, bool allowClick)
         {
-            dragTimer.Stop();
-            TrackDrag(screen);
+            if (!pressing)
+                return;
+            pressing = false;
+            if (dragging || allowClick)
+                TrackDrag(screen);
             if (GetCapture() == Handle)
                 ReleaseCapture();
             if (dragging)
             {
+                long now = clock.ElapsedMilliseconds;
+                dragging = false;
+                if (motion != null)
+                    motion.EndDrag(now);
+                directInteractionUntil = now + 3500;
+                ShowTemporaryBubble(PetDialogue.NextDrop(), 3500, now);
+                SetCursor(cursorArrow);
                 Move(layout.Clamp(location, CurrentWorkArea()));
+                BringToTop();
                 SavePreferences();
+                Draw();
                 ReportChange();
             }
             else if (allowClick)
@@ -347,10 +597,19 @@ namespace DouDesktopPet
             long now = clock.ElapsedMilliseconds;
             if (motion != null)
                 motion.Interact(now);
-            if (motion == null || !motion.Interacting)
-                greetingUntil = now + 1800;
-            showGreetingBubble = true;
-            animationTimer.Start();
+            directInteractionUntil = now + 4500;
+            ShowTemporaryBubble(PetDialogue.NextClick(), 4500, now);
+            Draw();
+            ReportChange();
+        }
+
+        private void BeginWake()
+        {
+            long now = clock.ElapsedMilliseconds;
+            if (motion != null)
+                motion.Interact(now);
+            directInteractionUntil = now + 4500;
+            ShowTemporaryBubble(PetDialogue.NextWake(), 4500, now);
             Draw();
             ReportChange();
         }
@@ -415,7 +674,6 @@ namespace DouDesktopPet
         private void ToggleBubble()
         {
             preferences.BubbleVisible = !preferences.BubbleVisible;
-            showGreetingBubble = false;
             SavePreferences();
             Draw();
             ReportChange();
@@ -426,7 +684,6 @@ namespace DouDesktopPet
             menuBounds = layout.MenuAt(cursor);
             menuHover = MenuItemAt(cursor);
             menuOutsideSince = -1;
-            menuButtonDown = LeftButtonDown();
             var track = new MouseTrack { Size = (uint)Marshal.SizeOf(typeof(MouseTrack)), Flags = 2, Window = Handle };
             TrackMouseEvent(ref track);
             menuTimer.Start();
@@ -438,7 +695,6 @@ namespace DouDesktopPet
         {
             Rectangle screenBounds = menuBounds;
             screenBounds.Offset(location);
-            bool down = LeftButtonDown();
             if (screenBounds.Contains(Cursor.Position))
                 menuOutsideSince = -1;
             else
@@ -446,10 +702,9 @@ namespace DouDesktopPet
                 long now = clock.ElapsedMilliseconds;
                 if (menuOutsideSince < 0)
                     menuOutsideSince = now;
-                if ((down && !menuButtonDown) || now - menuOutsideSince >= MenuGraceMs)
+                if (now - menuOutsideSince >= MenuGraceMs)
                     CloseMenu();
             }
-            menuButtonDown = down;
         }
 
         private int MenuItemAt(Point cursor)
@@ -463,6 +718,9 @@ namespace DouDesktopPet
             if (item >= 0 && item < 3 && motion != null)
             {
                 long now = clock.ElapsedMilliseconds;
+                temporaryBubbleUntil = 0;
+                directInteractionUntil = 0;
+                pendingStatusBubbleDuration = 0;
                 if (item == 0)
                     motion.Next(now);
                 else if (item == 1)
@@ -493,9 +751,9 @@ namespace DouDesktopPet
 
         private string[] MenuLabels()
         {
-            return new[] { "下一个动作", motion != null && motion.Mode == "cycle" ? "停止自动轮播" : "自动轮播动作",
-                "跟随 WorkBuddy", "尺寸：" + layout.DisplaySize + "px（点击切换）",
-                preferences.BubbleVisible ? "隐藏状态" : "显示状态", "退出兜学姐" };
+            return new[] { "换个动作", motion != null && motion.Mode == "cycle" ? "停止轮播" : "轮播预览",
+                "智能伴随", "尺寸：" + layout.DisplaySize + "px（切换）",
+                preferences.BubbleVisible ? "关闭常驻气泡" : "常驻显示气泡", "退出兜学姐" };
         }
 
         private void CreateTray()
@@ -527,9 +785,9 @@ namespace DouDesktopPet
                 sizeItems[i] = trayMenu.MenuItems.Add("尺寸：" + sizes[i], delegate { SetDisplaySize(pixels); });
             }
             MenuItem bubbleItem = trayMenu.MenuItems.Add("", delegate { ToggleBubble(); });
-            MenuItem nextItem = trayMenu.MenuItems.Add("下一个动作", delegate { ChooseMenuItem(0); });
-            MenuItem cycleItem = trayMenu.MenuItems.Add("自动轮播动作", delegate { ChooseMenuItem(1); });
-            MenuItem followItem = trayMenu.MenuItems.Add("跟随 WorkBuddy", delegate { ChooseMenuItem(2); });
+            MenuItem nextItem = trayMenu.MenuItems.Add("换个动作", delegate { ChooseMenuItem(0); });
+            MenuItem cycleItem = trayMenu.MenuItems.Add("轮播预览", delegate { ChooseMenuItem(1); });
+            MenuItem followItem = trayMenu.MenuItems.Add("智能伴随", delegate { ChooseMenuItem(2); });
             nextItem.Enabled = cycleItem.Enabled = followItem.Enabled = motion != null;
             trayMenu.MenuItems.Add("退出兜学姐", delegate { Application.ExitThread(); });
             trayMenu.Popup += delegate
@@ -537,12 +795,13 @@ namespace DouDesktopPet
                 CloseMenu();
                 for (int i = 0; i < sizeItems.Length; i++)
                     sizeItems[i].Checked = layout.DisplaySize == 128 + 64 * i;
-                bubbleItem.Text = preferences.BubbleVisible ? "隐藏状态气泡" : "显示状态气泡";
+                bubbleItem.Text = preferences.BubbleVisible ? "关闭常驻气泡" : "常驻显示气泡";
+                cycleItem.Text = motion != null && motion.Mode == "cycle" ? "停止轮播" : "轮播预览";
                 cycleItem.Checked = motion != null && motion.Mode == "cycle";
                 followItem.Checked = motion != null && motion.Mode == "follow-state";
             };
             tray = new NotifyIcon { Text = "兜学姐", Icon = trayIcon, ContextMenu = trayMenu };
-            tray.MouseDoubleClick += delegate(object sender, MouseEventArgs args)
+            tray.MouseClick += delegate(object sender, MouseEventArgs args)
             {
                 if (args.Button == MouseButtons.Left)
                 {
@@ -565,16 +824,7 @@ namespace DouDesktopPet
                 graphics.SmoothingMode = SmoothingMode.AntiAlias;
                 graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                 if (BubbleOnScreen)
-                {
-                    string title = motion == null ? "兜学姐" : "兜学姐 · " + motion.Action.Name;
-                    string message = status.Message;
-                    if (Interacting)
-                        message = Greeting;
-                    else if (motion != null && motion.Mode != "follow-state")
-                        message = (motion.Mode == "cycle" ? "轮播 " : "试看 ") + (motion.ActionIndex + 1) +
-                            "/" + motionPack.Actions.Length + "：" + motion.Action.Cue;
-                    layout.DrawBubble(graphics, title, message);
-                }
+                    layout.DrawBubble(graphics, BubbleText);
                 if (!menuBounds.IsEmpty)
                     layout.DrawMenu(graphics, menuBounds, menuHover, MenuLabels(), motion != null);
             }
@@ -615,6 +865,7 @@ namespace DouDesktopPet
                 animationTickCount = animationTickCount, menuOpen = !menuBounds.IsEmpty,
                 menuX = menuBounds.X, menuY = menuBounds.Y, menuWidth = menuBounds.Width, menuHeight = menuBounds.Height,
                 displaySize = layout.DisplaySize, interacting = Interacting, bubbleOnScreen = BubbleOnScreen,
+                temporaryBubbleRemainingMs = Math.Max(0, temporaryBubbleUntil - now),
                 trayVisible = tray != null && tray.Visible,
                 activeSessionCount = status.ActiveSessionCount, activeToolCount = status.ActiveToolCount, @event = status.Event
             };
@@ -632,8 +883,9 @@ namespace DouDesktopPet
 
         public void Dispose()
         {
+            if (pressing)
+                FinishPress(lastPressedPoint, false);
             pollTimer.Dispose();
-            dragTimer.Dispose();
             clickTimer.Dispose();
             menuTimer.Dispose();
             animationTimer.Dispose();
@@ -677,8 +929,6 @@ namespace DouDesktopPet
         private static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int width,
             int height, uint flags);
         [DllImport("user32.dll")]
-        private static extern short GetAsyncKeyState(int virtualKey);
-        [DllImport("user32.dll")]
         private static extern IntPtr SetCapture(IntPtr window);
         [DllImport("user32.dll")]
         private static extern IntPtr GetCapture();
@@ -688,5 +938,9 @@ namespace DouDesktopPet
         private static extern bool TrackMouseEvent(ref MouseTrack track);
         [DllImport("user32.dll")]
         private static extern bool DestroyIcon(IntPtr icon);
+        [DllImport("user32.dll")]
+        private static extern IntPtr LoadCursor(IntPtr hInstance, IntPtr lpCursorName);
+        [DllImport("user32.dll")]
+        private static extern IntPtr SetCursor(IntPtr hCursor);
     }
 }

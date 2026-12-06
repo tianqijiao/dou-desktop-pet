@@ -15,15 +15,15 @@ namespace DouDesktopPet
         private readonly Rectangle bubble;
         private readonly int tail;
         private static readonly Color Ink = Color.FromArgb(63, 42, 33);
-        private static readonly Color SecondaryInk = Color.FromArgb(91, 61, 47);
 
         internal PetLayout(int displaySize, Size source)
         {
             DisplaySize = displaySize;
-            int width = Math.Max(176, displaySize + 24);
+            int width = Math.Max(208, displaySize + 56);
             int spriteWidth = Math.Max(1, (int)Math.Round((double)source.Width * displaySize / PetArtwork.TargetSize));
             int spriteHeight = Math.Max(1, (int)Math.Round((double)source.Height * displaySize / PetArtwork.TargetSize));
-            bubble = new Rectangle(5, 4, width - 10, 50 + displaySize / 16);
+            int bubbleHeight = displaySize == 128 ? 62 : (displaySize == 192 ? 70 : 80);
+            bubble = new Rectangle(5, 4, width - 10, bubbleHeight);
             tail = 5 + displaySize / 64;
             Sprite = new Rectangle((width - spriteWidth) / 2, bubble.Bottom + tail + 3, spriteWidth, spriteHeight);
             RowHeight = 12 + displaySize / 12;
@@ -45,22 +45,21 @@ namespace DouDesktopPet
 
         internal Rectangle MenuAt(Point cursor)
         {
-            int width = Math.Min(208, WindowSize.Width - 8);
+            int width = Math.Min(216, WindowSize.Width - 8);
             int height = RowHeight * MenuRows;
             return new Rectangle(Math.Max(4, Math.Min(cursor.X - 8, WindowSize.Width - width - 4)),
                 Math.Max(4, Math.Min(cursor.Y - 8, WindowSize.Height - height - 4)), width, height);
         }
 
-        internal void DrawBubble(Graphics graphics, string title, string message)
+        internal void DrawBubble(Graphics graphics, string message)
         {
             DrawCard(graphics, bubble, 10, tail);
-            int pad = DisplaySize == 128 ? 5 : 10;
-            int heading = 12 + DisplaySize / 32;
-            int textSize = 9 + DisplaySize / 40;
-            DrawLabel(graphics, title, new Rectangle(bubble.X + pad, bubble.Y + 2, bubble.Width - 2 * pad,
-                heading + 4), heading - 1, FontStyle.Bold, Ink, false);
-            DrawLabel(graphics, message, new Rectangle(bubble.X + pad, bubble.Y + heading + 5,
-                bubble.Width - 2 * pad, bubble.Height - heading - 7), textSize, FontStyle.Regular, SecondaryInk, true);
+            int padX = DisplaySize == 128 ? 10 : (DisplaySize == 192 ? 12 : 14);
+            int padY = 6;
+            int textSize = DisplaySize == 128 ? 14 : (DisplaySize == 192 ? 16 : 19);
+            Rectangle bounds = new Rectangle(bubble.X + padX, bubble.Y + padY,
+                bubble.Width - 2 * padX, bubble.Height - 2 * padY);
+            DrawLabel(graphics, message, bounds, textSize, Ink, true);
         }
 
         internal void DrawMenu(Graphics graphics, Rectangle bounds, int hover, string[] labels, bool motionAvailable)
@@ -77,8 +76,7 @@ namespace DouDesktopPet
                     if (i > 0)
                         graphics.DrawLine(divider, bounds.X + 7, y, bounds.Right - 7, y);
                     DrawLabel(graphics, labels[i], new Rectangle(bounds.X + 7, y, bounds.Width - 14, RowHeight),
-                        MenuFontSize, FontStyle.Regular,
-                        motionAvailable || i >= 3 ? Ink : Color.DimGray, false);
+                        MenuFontSize, motionAvailable || i >= 3 ? Ink : Color.DimGray, false);
                 }
             }
         }
@@ -106,13 +104,14 @@ namespace DouDesktopPet
             }
         }
 
-        private static void DrawLabel(Graphics graphics, string text, Rectangle bounds, int pixels, FontStyle style,
-            Color color, bool wrap)
+        private static void DrawLabel(Graphics graphics, string text, Rectangle bounds, int pixels, Color color,
+            bool wrap)
         {
-            using (var font = new Font("Microsoft YaHei UI", pixels, style, GraphicsUnit.Pixel))
+            using (var font = new Font("Microsoft YaHei UI", pixels, FontStyle.Regular, GraphicsUnit.Pixel))
             using (var brush = new SolidBrush(color))
             using (var format = new StringFormat(wrap ? StringFormatFlags.LineLimit : StringFormatFlags.NoWrap))
             {
+                format.Alignment = wrap ? StringAlignment.Center : StringAlignment.Near;
                 format.LineAlignment = StringAlignment.Center;
                 format.Trimming = StringTrimming.EllipsisCharacter;
                 graphics.DrawString(text, font, brush, bounds, format);

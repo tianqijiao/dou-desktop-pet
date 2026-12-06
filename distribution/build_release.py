@@ -139,24 +139,26 @@ def build_release(version: str, output: Path, runtime: Path, motions: Path, imag
         "LICENSE.md": license_data,
         "README.txt": (
             f"兜学姐桌宠 {version} · Windows 便携版\n\n"
-            "运行环境：Windows 桌面和 .NET Framework 4 系列。桌宠本身不依赖 Python；安装技能和可选事件桥需已有 Python 3.10+。\n"
-            "1. 完整解压后双击 start-dou.cmd。保留 runtime/、art/ 和脚本的相对位置。\n"
-            "2. 单击角色招手问候，双击显示或隐藏状态气泡，按住拖动可移动角色。右键菜单可切换动作和缩放至 128、192 或 256 像素。\n"
+            "桌宠在 Windows 桌面使用 .NET Framework 4 运行。安装技能和 WorkBuddy 事件桥需要 Python 3.10 或更高版本。\n"
+            "1. 使用便携版时，完整解压 ZIP 并双击 start-dou.cmd。保留 runtime/、art/ 和脚本的相对位置。\n"
+            "2. 单击角色可依次击掌、伸懒腰、侧耳听和递便签。按住拖动可移动角色，松手后角色会击掌。\n"
+            "   双击切换常驻气泡。右键可选择动作、轮播预览、恢复智能伴随，或缩放至 128、192、256 像素。\n"
             "   默认大小为 192 像素。系统托盘菜单可恢复默认位置、调整尺寸和退出，双击托盘图标可置顶并招手。\n"
             "   也可对同一状态目录运行 runtime/DouDesktopPet.exe --size 128、--size 192 或 --size 256，临时调整显示尺寸。\n"
             "3. stop-dou.cmd 定向关闭同一状态目录对应的实例。\n"
-            "4. 便携模式默认使用本目录 state/；可将状态目录作为启动/停止脚本的第一个参数，二者保持一致。\n"
-            "5. 使用安装技能时，程序存放于 versions/<版本>，启动器放于 launchers/<版本>，共享状态独立存于安装根目录 state/。\n\n"
+            "4. 便携模式默认使用本目录 state/。如需指定状态目录，请将同一路径作为启动和停止脚本的第一个参数。\n"
+            "5. 使用同版 WorkBuddy 技能接入所有会话时，在技能目录的 Windows 命令提示符中运行：\n"
+            '   python -B scripts/install.py --install-root "%LOCALAPPDATA%\\DouDesktopPet" --install-hooks --desktop-shortcut\n'
+            "   安装完成后，重启 WorkBuddy 一次，再在桌面双击“启动兜学姐桌宠”图标。\n"
+            "   程序在 versions/<版本>，启动和停止脚本在 launchers/<版本>，各会话共用安装根目录的 state/。\n"
+            "   要移除桌宠的挂钩，请在同一技能目录运行 scripts/install.py，指定相同安装根目录并传入 --uninstall-hooks。\n\n"
             "静态备用：runtime/DouDesktopPet.exe --image <art/motions/standing.png 的绝对路径> --state-dir <状态目录>。\n"
             "旧暖白配色原图保留在 art/reference/03-note-warm-white.png；显式 --image 选择该文件仍可查看。\n"
             "--image 与 --motion-pack 是二选一的显示模式，不能同时传入。\n\n"
-            f"内容：本版静态站姿和 {len(descriptions)} 个动作、固定暖白配色参考图、原生播放器和现有 WorkBuddy Python 事件桥。\n"
-            "WorkBuddy 事件联动是可选项目级配置，安装过程不会更改 Hook、全局设置或开机启动。\n"
-            "将 tools/workbuddy_bridge.py 配置为 SessionStart、UserPromptSubmit、PreToolUse、PostToolUse、PostToolUseFailure、Stop 和 Notification 的 command hook。\n"
-            "SessionStart 触发入场招手，工具开始和返回事件更新活跃工具数。\n"
-            "命令使用本机 Python -I -S <桥路径> <事件名> --state-dir <共享状态目录> --expected-cwd <当前项目绝对路径>；\n"
-            "完整路径加双引号，保留项目已有设置。详细结构在同版安装技能 SKILL.md 中。\n"
-            "Stop/responded 只表示本轮回复结束，不代表任务已验收成功。\n\n"
+            f"本版含静态站姿、{len(descriptions)} 个动作、暖白配色参考图、播放器和 WorkBuddy 事件桥。\n"
+            "智能伴随模式下，空闲时角色会偶尔伸懒腰、记便签或做其他小动作。SessionStart 触发入场问候。\n"
+            "思考、工具运行和等待确认会切换动作并显示气泡。Stop 或 FinalStop 结束本轮回复后，角色先击掌两轮，\n"
+            "再递便签两轮，最后回到静坐。安装与移除事件挂钩的完整方法见同版技能的 SKILL.md。\n\n"
             "版权与许可：详见包内 LICENSE.md。角色「兜学姐」与全部美术视觉资产保留所有权利\n"
             "（Copyright (c) 2026 jiao. All Rights Reserved.），仅限合法获取者在个人 Windows 电脑运行，\n"
             "未经书面授权禁止提取、修改、再分发、商用或用于 AI 训练；程序与脚本代码按 MIT 许可（明文排除美术资产）。\n\n"
@@ -194,8 +196,8 @@ def build_release(version: str, output: Path, runtime: Path, motions: Path, imag
         skill_text = source_bytes(SKILL_SOURCE / "SKILL.md").decode("utf-8")
         metadata = (
             '\ndisplay_name: "兜学姐桌宠"\ndisplay_name_en: "Dou Desktop Pet"'
-            '\ndescription_zh: "在 Windows 本机安全下载、校验并安装兜学姐桌宠（8 套动画，支持可选 WorkBuddy 状态联动）。"'
-            '\ndescription_en: "Verify and install the Dou Windows desktop pet with 8 animations and optional WorkBuddy status hooks."'
+            '\ndescription_zh: "校验并安装 Windows 版兜学姐桌宠，可为所有 WorkBuddy 会话接入状态联动，并创建桌面启动入口。"'
+            '\ndescription_en: "Verify and install Dou Desktop Pet for Windows, connect status hooks across WorkBuddy chats, and create a desktop launcher."'
             f'\nversion: {json.dumps(version.removeprefix("v"))}\nauthor: {json.dumps(author, ensure_ascii=False)}'
         )
         skill_text = skill_text.replace("\n---\n", metadata + "\n---\n", 1)

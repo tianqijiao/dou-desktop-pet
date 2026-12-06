@@ -15,9 +15,11 @@ namespace DouDesktopPet
         internal readonly string Event;
         internal readonly int ActiveSessionCount;
         internal readonly int ActiveToolCount;
+        internal readonly string TaskTitle;
+        internal readonly string ToolName;
 
         internal PetStatus(string state, string message, DateTimeOffset? updatedAt = null, string eventName = null,
-            int activeSessionCount = 0, int activeToolCount = 0)
+            int activeSessionCount = 0, int activeToolCount = 0, string taskTitle = null, string toolName = null)
         {
             State = state;
             Message = message;
@@ -25,6 +27,8 @@ namespace DouDesktopPet
             Event = eventName;
             ActiveSessionCount = activeSessionCount;
             ActiveToolCount = activeToolCount;
+            TaskTitle = taskTitle;
+            ToolName = toolName;
         }
 
         internal bool IsGreetingAt(DateTimeOffset now)
@@ -49,9 +53,9 @@ namespace DouDesktopPet
             "yyyy-MM-dd'T'HH:mm:ss'Z'", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF'Z'",
             "yyyy-MM-dd'T'HH:mm:sszzz", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFzzz"
         };
-        private static readonly PetStatus Missing = new PetStatus("missing", "等待 WorkBuddy 事件");
-        private static readonly PetStatus Invalid = new PetStatus("invalid", "状态格式无效，等待新事件");
-        private static readonly PetStatus Unreadable = new PetStatus("unreadable", "状态暂不可读，等待新事件");
+        private static readonly PetStatus Missing = new PetStatus("missing", PetDialogue.QuietIdle);
+        private static readonly PetStatus Invalid = new PetStatus("invalid", "状态有点迷糊，歇会儿等你叫我~");
+        private static readonly PetStatus Unreadable = new PetStatus("unreadable", "状态文件正忙，等会儿再看~");
 
         private readonly string path;
         private readonly TimeSpan staleAfter;
@@ -122,9 +126,11 @@ namespace DouDesktopPet
 
             int sessions = ReadCount(data, "activeSessionCount");
             int tools = ReadCount(data, "activeToolCount");
+            string taskTitle = ReadShortText(data, "taskTitle", 40);
+            string toolName = ReadShortText(data, "toolName", 64);
             if (now - updatedAt >= staleAfter)
-                return new PetStatus("stale", "歇一会儿，等你随时叫我", updatedAt, eventName, sessions, tools);
-            return new PetStatus(state, message, updatedAt, eventName, sessions, tools);
+                return new PetStatus("stale", "歇一会儿，随时等你发号施令~", updatedAt, eventName, sessions, tools);
+            return new PetStatus(state, message, updatedAt, eventName, sessions, tools, taskTitle, toolName);
         }
 
         private static int ReadCount(Dictionary<string, object> data, string name)

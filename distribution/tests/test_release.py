@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import redirect_stdout
 from email.message import Message
+import hashlib
 from http.client import IncompleteRead
 import importlib.util
 from io import BytesIO, StringIO
@@ -92,7 +93,7 @@ class ReleaseTests(unittest.TestCase):
         cls.runtime.write_bytes(b"MZfixture-only-no-execution")
         cls.image.write_bytes(png(256, 256))
         cls.reference.write_bytes(png(96, 128))
-        cls.bridge.write_text("# fixture bridge; not executed\n", encoding="utf-8")
+        cls.bridge.write_bytes((DISTRIBUTION.parent / "tools" / "workbuddy_bridge.py").read_bytes())
         (inputs / ".credentials.md").write_text("DO NOT PACKAGE THIS FIXTURE", encoding="utf-8")
         actions = []
         for index in range(8):
@@ -460,6 +461,231 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertFalse(json.loads(result.stdout)["downloadPerformed"])
 
+    def run_installer(self, *options):
+        return subprocess.run([
+            sys.executable, "-B", str(Path(self.report["skillDirectory"]) / "scripts" / "install.py"),
+            "--archive", str(self.archive), "--install-root", str(self.root), *options,
+        ], cwd=self.case, capture_output=True, text=True, encoding="utf-8", timeout=30)
+
+    def test_default_install_keeps_hook_and_shortcut_setup_opt_in(self):
+        settings = self.case / "settings.json"
+        settings.write_bytes(b'{"keep":"settings"}\n')
+        output = StringIO()
+        with patch.object(installer, "configure_installed_hooks") as configure:
+            with patch.object(installer, "desktop_directory") as desktop, redirect_stdout(output):
+                self.assertEqual(0, installer.main(["--manifest", str(self.release / "release.json"),
+                                                   "--archive", str(self.archive), "--install-root", str(self.root),
+                                                   "--settings-path", str(settings)]))
+        configure.assert_not_called()
+        desktop.assert_not_called()
+        result = json.loads(output.getvalue())
+        self.assertFalse({"hooksInstalled", "hooksSettingsPath", "desktopShortcut"} & set(result))
+        self.assertEqual(b'{"keep":"settings"}\n', settings.read_bytes())
+        self.assertFalse((self.root / installer.SHORTCUT_RECEIPT).exists())
+
+    def test_generated_installer_can_opt_in_to_hooks_and_a_temp_desktop_launcher(self):
+        settings = self.case / "profile" / "settings.json"
+        settings.parent.mkdir()
+        foreign = {"type": "command", "command": "echo retain-this-hook", "timeout": 7}
+        settings.write_bytes(installer.json_bytes({"theme": "keep", "hooks": {"Stop": [{"hooks": [foreign]}]}}))
+        desktop = self.case / "桌面 with spaces"
+        options = ("--install-hooks", "--settings-path", str(settings), "--desktop-shortcut", "--shortcut-dir", str(desktop))
+        for index in range(2):
+            result = self.run_installer(*options)
+            self.assertEqual(0, result.returncode, result.stderr)
+            summary = json.loads(result.stdout)
+            self.assertTrue(summary["hooksInstalled"])
+            self.assertEqual(str(settings), summary["hooksSettingsPath"])
+            self.assertEqual(index == 0, summary["hooksChanged"])
+            self.assertEqual(index != 0, summary["alreadyInstalled"])
+            self.assertFalse(summary["downloadPerformed"])
+            shortcut = desktop / installer.SHORTCUT_NAME
+            self.assertEqual(str(shortcut), summary["desktopShortcut"])
+            installed_dir = Path(summary["installedDirectory"])
+            expected_shortcut = installer.windows_shortcut_bytes(
+                installed_dir / "runtime" / "DouDesktopPet.exe",
+                installed_dir / "art" / "motions",
+                Path(summary["stateDirectory"]),
+            )
+            self.assertEqual(expected_shortcut, shortcut.read_bytes())
+            self.assertTrue(shortcut.read_bytes().startswith(b"\x4c\x00\x00\x00"))
+            configured = json.loads(settings.read_bytes())
+            self.assertEqual("keep", configured["theme"])
+            self.assertEqual({"hooks": [foreign]}, configured["hooks"]["Stop"][0])
+            self.assertEqual(11, len(configured["hooks"]))
+            self.assertEqual(2, len(configured["hooks"]["Stop"]))
+            command = configured["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+            self.assertIn('"' + Path(summary["bridgePath"]).as_posix() + '" SessionStart', command)
+            self.assertIn('--state-dir "' + Path(summary["stateDirectory"]).as_posix() + '"', command)
+            self.assertNotIn("--expected-cwd", command)
+
+    def test_uninstall_hooks_uses_the_existing_installation_without_manifest_or_network(self):
+        settings = self.case / "settings.json"
+        foreign = {"type": "command", "command": "echo retain-this-hook", "timeout": 7}
+        retained = {"keep": True, "hooks": {"Stop": [{"hooks": [foreign]}]}}
+        settings.write_bytes(installer.json_bytes(retained))
+        first = self.run_installer("--install-hooks", "--settings-path", str(settings))
+        self.assertEqual(0, first.returncode, first.stderr)
+        output = StringIO()
+        with patch.object(installer, "read_manifest") as manifest, patch.object(installer, "download_from_manifest") as download:
+            with redirect_stdout(output):
+                self.assertEqual(0, installer.main(["--uninstall-hooks", "--manifest", str(self.case / "missing.json"),
+                                                   "--install-root", str(self.root), "--settings-path", str(settings)]))
+        manifest.assert_not_called()
+        download.assert_not_called()
+        summary = json.loads(output.getvalue())
+        self.assertEqual((summary["hooksInstalled"], summary["downloadPerformed"]), (False, False))
+        self.assertEqual(str(settings), summary["hooksSettingsPath"])
+        self.assertEqual(retained, json.loads(settings.read_bytes()))
+        self.assertNotIn("desktopShortcut", summary)
+
+    def test_uninstall_with_missing_settings_does_not_need_a_package_or_create_directories(self):
+        settings = self.case / "missing" / "settings.json"
+        output = StringIO()
+        with patch.object(installer, "read_manifest") as manifest, patch.object(installer, "download_from_manifest") as download:
+            with redirect_stdout(output):
+                self.assertEqual(0, installer.main(["--uninstall-hooks", "--install-root", str(self.root),
+                                                   "--settings-path", str(settings)]))
+        manifest.assert_not_called()
+        download.assert_not_called()
+        self.assertFalse(json.loads(output.getvalue())["hooksInstalled"])
+        self.assertFalse(settings.parent.exists())
+        self.assertFalse(self.root.exists())
+
+    def test_hook_setup_refuses_malformed_settings_without_overwriting_them(self):
+        settings = self.case / "settings.json"
+        settings.write_bytes(b'{"hooks":[] }\n')
+        result = self.run_installer("--install-hooks", "--settings-path", str(settings),
+                                    "--desktop-shortcut", "--shortcut-dir", str(self.case / "desktop"))
+        self.assertEqual(1, result.returncode)
+        self.assertIn("hook setup failed", result.stderr)
+        self.assertEqual(b'{"hooks":[] }\n', settings.read_bytes())
+        self.assertFalse((self.case / "desktop").exists())
+
+    def test_offline_hook_removal_does_not_execute_a_modified_installed_bridge(self):
+        installed = installer.install_archive(self.manifest, self.archive, self.root)
+        bridge_path = Path(installed["bridgePath"])
+        bridge_path.write_bytes(b"raise RuntimeError('modified fixture must not run')\n")
+        with self.assertRaisesRegex(ValueError, "No verified installed bridge"):
+            installer.find_installed_bridge(self.root)
+
+    def test_default_desktop_destination_uses_the_windows_folder_api(self):
+        if os.name != "nt":
+            self.skipTest("The desktop folder API is available only on Windows")
+        selected = self.case / "redirected desktop"
+
+        def select_desktop(window, folder, token, flags, output):
+            self.assertEqual((window, folder, token, flags), (None, 0x0010, None, 0))
+            output.value = str(selected)
+            return 0
+
+        with patch("ctypes.windll.shell32.SHGetFolderPathW", side_effect=select_desktop):
+            self.assertEqual(selected, installer.desktop_directory())
+        installed = installer.install_archive(self.manifest, self.archive, self.root)
+        with patch.object(installer, "desktop_directory", return_value=selected):
+            self.assertEqual(str(selected / installer.SHORTCUT_NAME), installer.install_desktop_shortcut(installed))
+        self.assertTrue((selected / installer.SHORTCUT_NAME).is_file())
+
+    def test_owned_desktop_launcher_can_follow_a_version_upgrade(self):
+        first = installer.install_archive(self.manifest, self.archive, self.root)
+        desktop = self.case / "desktop"
+        shortcut = Path(installer.install_desktop_shortcut(first, desktop))
+        original = shortcut.read_bytes()
+        release = self.case / "upgraded-release"
+        report = builder.build_release("v0.8.0-test.2", release, self.runtime, self.motions, self.image, self.bridge,
+                                       reference=self.reference)
+        manifest = installer.read_manifest(release / "release.json")
+        second = installer.install_archive(manifest, Path(report["archive"]), self.root)
+        self.assertEqual(str(shortcut), installer.install_desktop_shortcut(second, desktop))
+        self.assertNotEqual(original, shortcut.read_bytes())
+        second_dir = Path(second["installedDirectory"])
+        self.assertEqual(
+            installer.windows_shortcut_bytes(second_dir / "runtime" / "DouDesktopPet.exe",
+                                             second_dir / "art" / "motions", Path(second["stateDirectory"])),
+            shortcut.read_bytes(),
+        )
+
+    def test_owned_legacy_cmd_shortcut_is_cleaned_up_when_migrating_to_lnk(self):
+        installed = installer.install_archive(self.manifest, self.archive, self.root)
+        desktop = self.case / "desktop"
+        desktop.mkdir()
+        legacy = desktop / installer.LEGACY_SHORTCUT_NAME
+        legacy_bytes = installer.shortcut_bytes(Path(installed["startLauncher"]))
+        legacy.write_bytes(legacy_bytes)
+        (self.root / installer.SHORTCUT_RECEIPT).write_bytes(installer.json_bytes({
+            "schemaVersion": 1, "product": installer.PRODUCT,
+            "shortcutPath": str(legacy), "sha256": hashlib.sha256(legacy_bytes).hexdigest(),
+        }))
+        created = Path(installer.install_desktop_shortcut(installed, desktop))
+        self.assertEqual(desktop / installer.SHORTCUT_NAME, created)
+        self.assertTrue(created.is_file())
+        self.assertFalse(legacy.exists())
+
+    @unittest.skipUnless(os.name == "nt", "Native .lnk verification requires Windows")
+    def test_windows_lnk_shortcut_resolves_target_arguments_and_icon(self):
+        installed = installer.install_archive(self.manifest, self.archive, self.root)
+        desktop = self.case / "桌面 shortcut with spaces"
+        shortcut = Path(installer.install_desktop_shortcut(installed, desktop))
+        probe = (
+            "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); "
+            "$sh = New-Object -ComObject WScript.Shell; "
+            f"$sc = $sh.CreateShortcut('{str(shortcut)}'); "
+            "[PSCustomObject]@{Target=$sc.TargetPath; Args=$sc.Arguments; Dir=$sc.WorkingDirectory; Icon=$sc.IconLocation} | ConvertTo-Json -Compress"
+        )
+        result = subprocess.run(["powershell", "-NoProfile", "-Command", probe], capture_output=True,
+                                creationflags=subprocess.CREATE_NO_WINDOW, check=True)
+        parsed = json.loads(result.stdout.decode("utf-8"))
+        exe = Path(installed["installedDirectory"]) / "runtime" / "DouDesktopPet.exe"
+        self.assertEqual(str(exe), parsed["Target"])
+        self.assertIn(str(Path(installed["installedDirectory"]) / "art" / "motions"), parsed["Args"])
+        self.assertIn(installed["stateDirectory"], parsed["Args"])
+        self.assertEqual(str(exe.parent), parsed["Dir"])
+        self.assertEqual(f"{exe},0", parsed["Icon"])
+
+    def test_desktop_setup_preserves_unrelated_and_user_modified_launchers(self):
+        installed = installer.install_archive(self.manifest, self.archive, self.root)
+        desktop = self.case / "desktop"
+        desktop.mkdir()
+        shortcut = desktop / installer.SHORTCUT_NAME
+        shortcut.write_bytes(b"user shortcut fixture\r\n")
+        with self.assertRaisesRegex(ValueError, "unrelated or modified"):
+            installer.install_desktop_shortcut(installed, desktop)
+        self.assertEqual(b"user shortcut fixture\r\n", shortcut.read_bytes())
+        shortcut.unlink()
+        installer.install_desktop_shortcut(installed, desktop)
+        shortcut.write_bytes(b"user changed the generated launcher\r\n")
+        with self.assertRaisesRegex(ValueError, "unrelated or modified"):
+            installer.install_desktop_shortcut(installed, desktop)
+        self.assertEqual(b"user changed the generated launcher\r\n", shortcut.read_bytes())
+
+    def test_unencodable_shortcut_paths_use_a_windows_short_path(self):
+        target = self.case / "扩展字符" / "start-dou.cmd"
+        with patch.object(installer, "command_encoding", return_value="ascii"):
+            with patch.object(installer, "short_command_path", return_value="C:/short/start-dou.cmd"):
+                self.assertEqual(b'@echo off\r\ncall "C:/short/start-dou.cmd"\r\n', installer.shortcut_bytes(target))
+
+    @unittest.skipUnless(os.name == "nt", "Native cmd.exe shortcut quoting check requires Windows")
+    def test_shortcut_call_handles_spaces_chinese_and_literal_percent_signs(self):
+        directory = self.case / "本地 launcher with spaces"
+        directory.mkdir()
+        launcher = directory / "%SHORTCUT_CHECK%.cmd"
+        launcher.write_bytes(b"@echo off\r\necho shortcut-fixture-ok\r\n")
+        shortcut = self.case / "shortcut.cmd"
+        with patch.object(installer, "short_command_path", return_value=str(launcher)):
+            shortcut.write_bytes(installer.shortcut_bytes(launcher))
+        command = validation.cmd_launcher_command(shortcut)
+        result = subprocess.run(command, cwd=self.case, env=dict(os.environ, SHORTCUT_CHECK="WRONG"),
+                                capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(0, result.returncode, validation.decode(result.stderr))
+        self.assertEqual(b"shortcut-fixture-ok\r\n", result.stdout)
+
+    def test_hook_install_and_remove_flags_are_mutually_exclusive(self):
+        settings = self.case / "settings.json"
+        result = self.run_installer("--install-hooks", "--uninstall-hooks", "--settings-path", str(settings))
+        self.assertNotEqual(0, result.returncode)
+        self.assertFalse(self.root.exists())
+        self.assertFalse(settings.exists())
+
     def test_repository_mode_is_explicit_and_never_claims_download_success(self):
         output = self.case / "remote-configured"
         report = builder.build_release("v0.8.0-test.2", output, self.runtime, self.motions, self.image, self.bridge,
@@ -577,7 +803,7 @@ class ReleaseTests(unittest.TestCase):
         with patch.object(installer, "build_opener") as opener:
             opener.return_value.open.side_effect = [
                 FakeDownloadResponse(b"PK\x03\x04fixture", manifest[key])
-                for key in ("downloadUrl", "downloadUrl", "mirrorDownloadUrl")
+                for key in ("downloadUrl", "mirrorDownloadUrl", "downloadUrl")
             ]
             with self.assertRaises(FileExistsError):
                 installer.download_archive(manifest["downloadUrl"], target)
@@ -585,7 +811,7 @@ class ReleaseTests(unittest.TestCase):
                 installer.download_from_manifest(manifest, target)
         self.assertEqual(b"keep this target", target.read_bytes())
 
-    def test_download_falls_back_when_github_returns_a_valid_zip_with_the_wrong_digest(self):
+    def test_download_prefers_gitee_and_falls_back_to_github_on_wrong_digest(self):
         manifest = self.download_manifest()
         target = self.case / "fallback.zip"
         wrong_zip = BytesIO()
@@ -593,31 +819,42 @@ class ReleaseTests(unittest.TestCase):
             archive.writestr("wrong.txt", b"valid ZIP, different content")
         with patch.object(installer, "build_opener") as opener:
             opener.return_value.open.side_effect = [
-                FakeDownloadResponse(wrong_zip.getvalue(), manifest["downloadUrl"]),
-                FakeDownloadResponse(self.archive.read_bytes(), manifest["mirrorDownloadUrl"]),
+                FakeDownloadResponse(wrong_zip.getvalue(), manifest["mirrorDownloadUrl"]),
+                FakeDownloadResponse(self.archive.read_bytes(), manifest["downloadUrl"]),
             ]
-            self.assertEqual("gitee", installer.download_from_manifest(manifest, target))
+            self.assertEqual("github", installer.download_from_manifest(manifest, target))
         self.assertEqual(manifest["sha256"], installer.digest_file(target))
 
-    def test_download_falls_back_when_github_raises_incomplete_read(self):
+    def test_download_falls_back_to_github_when_gitee_raises_incomplete_read(self):
         manifest = self.download_manifest()
         target = self.case / "fallback.zip"
         payload = self.archive.read_bytes()
         with patch.object(installer, "build_opener") as opener:
             opener.return_value.open.side_effect = [
-                FakeDownloadResponse(payload[:64], manifest["downloadUrl"], incomplete=True),
-                FakeDownloadResponse(payload, manifest["mirrorDownloadUrl"]),
+                FakeDownloadResponse(payload[:64], manifest["mirrorDownloadUrl"], incomplete=True),
+                FakeDownloadResponse(payload, manifest["downloadUrl"]),
             ]
-            self.assertEqual("gitee", installer.download_from_manifest(manifest, target))
+            self.assertEqual("github", installer.download_from_manifest(manifest, target))
         self.assertEqual(manifest["sha256"], installer.digest_file(target))
 
-    def test_download_rejects_a_mirror_with_the_wrong_digest_and_reports_manual_hint(self):
+    def test_download_uses_gitee_first_when_valid(self):
         manifest = self.download_manifest()
-        target = self.case / "wrong-mirror.zip"
+        target = self.case / "gitee-first.zip"
+        with patch.object(installer, "build_opener") as opener:
+            opener.return_value.open.return_value = FakeDownloadResponse(
+                self.archive.read_bytes(), manifest["mirrorDownloadUrl"]
+            )
+            self.assertEqual("gitee", installer.download_from_manifest(manifest, target))
+        self.assertEqual(1, opener.return_value.open.call_count)
+        self.assertEqual(manifest["sha256"], installer.digest_file(target))
+
+    def test_download_rejects_a_fallback_with_the_wrong_digest_and_reports_manual_hint(self):
+        manifest = self.download_manifest()
+        target = self.case / "wrong-fallback.zip"
         with patch.object(installer, "build_opener") as opener:
             opener.return_value.open.side_effect = [
                 OSError("fixture network timeout"),
-                FakeDownloadResponse(b"PK\x03\x04wrong mirror", manifest["mirrorDownloadUrl"]),
+                FakeDownloadResponse(b"PK\x03\x04wrong github", manifest["downloadUrl"]),
             ]
             with self.assertRaisesRegex(RuntimeError, "SHA-256 mismatch.*--archive") as failure:
                 installer.download_from_manifest(manifest, target)
@@ -729,6 +966,37 @@ class ReleaseTests(unittest.TestCase):
                 public_builder.build_public_repo(output, force=True)
         self.assertEqual(b"previous stage", marker.read_bytes())
         self.assertEqual([output], list(output.parent.iterdir()))
+
+    def test_already_installed_github_release_skips_download_and_restores_shortcut(self):
+        output = self.case / "reuse-release"
+        self.build_dual_source_release(output)
+        manifest_path = output / "release.json"
+        archive_path = output / installer.read_manifest(manifest_path)["assetName"]
+        settings = self.case / "workbuddy-settings.json"
+        desktop = self.case / "desktop"
+        first_out = StringIO()
+        with redirect_stdout(first_out):
+            self.assertEqual(0, installer.main([
+                "--manifest", str(manifest_path), "--archive", str(archive_path),
+                "--install-root", str(self.root), "--install-hooks", "--settings-path", str(settings),
+                "--desktop-shortcut", "--shortcut-dir", str(desktop),
+            ]))
+        shortcut = desktop / installer.SHORTCUT_NAME
+        self.assertTrue(shortcut.is_file())
+        shortcut.unlink()
+        second_out = StringIO()
+        with patch.object(installer, "download_from_manifest", side_effect=AssertionError("should not download")), redirect_stdout(second_out):
+            self.assertEqual(0, installer.main([
+                "--manifest", str(manifest_path),
+                "--install-root", str(self.root), "--install-hooks", "--settings-path", str(settings),
+                "--desktop-shortcut", "--shortcut-dir", str(desktop),
+            ]))
+        summary = json.loads(second_out.getvalue())
+        self.assertTrue(summary["alreadyInstalled"])
+        self.assertFalse(summary["downloadPerformed"])
+        self.assertTrue(summary["hooksInstalled"])
+        self.assertFalse(summary["hooksChanged"])
+        self.assertTrue(shortcut.is_file())
 
 
 if __name__ == "__main__":

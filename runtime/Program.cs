@@ -67,7 +67,22 @@ namespace DouDesktopPet
             }
             catch (Exception ex)
             {
-                Console.Error.WriteLine("DouDesktopPet: " + ex.Message);
+                if (options.Command == Command.Show)
+                {
+                    try
+                    {
+                        Directory.CreateDirectory(options.StateDirectory);
+                        File.AppendAllText(Path.Combine(options.StateDirectory, "startup-error.log"),
+                            DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture) + " " + ex + Environment.NewLine,
+                            new UTF8Encoding(false));
+                    }
+                    catch { }
+                    MessageBox.Show("兜学姐启动失败：" + ex.Message +
+                        "\n\n可重新安装修复，或查看状态目录中的 startup-error.log。",
+                        "兜学姐桌宠", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                else
+                    Console.Error.WriteLine("DouDesktopPet: " + ex.Message);
                 return 1;
             }
         }
@@ -90,18 +105,27 @@ namespace DouDesktopPet
                 {
                     if (options.DisplaySize.HasValue)
                         sizes.Send(options.DisplaySize.Value);
+                    try
+                    {
+                        using (EventWaitHandle wake = EventWaitHandle.OpenExisting(names.WakeEvent))
+                            wake.Set();
+                    }
+                    catch (WaitHandleCannotBeOpenedException) { }
+                    catch (UnauthorizedAccessException) { }
                     return 0;
                 }
                 try
                 {
                     using (var stop = new EventWaitHandle(false, EventResetMode.ManualReset, names.StopEvent))
+                    using (var wake = new EventWaitHandle(false, EventResetMode.AutoReset, names.WakeEvent))
                     {
                         stop.Reset();
+                        wake.Reset();
                         using (PetArtwork artwork = options.MotionPack == null ? PetArtwork.Load(options.Image) : null)
                         using (MotionPack motions = options.MotionPack != null ? MotionPack.Load(options.MotionPack) : null)
                         using (var window = new PetWindow(artwork, motions,
                             new StatusFile(options.StateDirectory, options.StaleAfter), options.StateDirectory, stop,
-                            options.DisplaySize, sizes))
+                            options.DisplaySize, sizes, wake))
                         {
                             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
                             if (!stop.WaitOne(0))
@@ -240,7 +264,7 @@ namespace DouDesktopPet
                 MotionSelfTest.VerifyPreferences(directory);
                 var now = new DateTimeOffset(2026, 11, 17, 9, 18, 30, TimeSpan.Zero);
                 var reader = new StatusFile(directory, TimeSpan.FromSeconds(120));
-                ExpectStatus(reader, now, "missing", "等待 WorkBuddy 事件");
+                ExpectStatus(reader, now, "missing", PetDialogue.QuietIdle);
                 foreach (string state in new[] { "idle", "thinking", "working", "waiting_user", "responded", "disconnected", "error" })
                 {
                     WriteExample(statusPath, state, now.ToString("o", CultureInfo.InvariantCulture));
@@ -254,7 +278,7 @@ namespace DouDesktopPet
                     File.Replace(replacement, statusPath, null, true);
                     ExpectStatus(reader, now, "responded", "测试状态");
                 }
-                ExpectStatus(reader, now.AddSeconds(120), "stale", "歇一会儿，等你随时叫我");
+                ExpectStatus(reader, now.AddSeconds(120), "stale", "歇一会儿，随时等你发号施令~");
 
                 PetStatus counted = reader.Read(now);
                 if (counted.Event != "SelfTest" || counted.ActiveSessionCount != 2 || counted.ActiveToolCount != 3)
@@ -274,7 +298,7 @@ namespace DouDesktopPet
                 foreach (string data in invalidJson)
                 {
                     File.WriteAllText(statusPath, data);
-                    ExpectStatus(reader, now, "invalid");
+                    ExpectStatus(reader, now, "invalid", "状态有点迷糊，歇会儿等你叫我~");
                 }
                 File.WriteAllBytes(statusPath, new byte[] { 0xc0, 0xaf });
                 ExpectStatus(reader, now, "invalid");
@@ -286,7 +310,7 @@ namespace DouDesktopPet
                 ExpectStatus(reader, now, "invalid");
                 WriteExample(statusPath, "thinking", "2026-11-17T09:18:30.123Z");
                 using (var locked = new FileStream(statusPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
-                    ExpectStatus(reader, now, "unreadable");
+                    ExpectStatus(reader, now, "unreadable", "状态文件正忙，等会儿再看~");
                 ExpectStatus(reader, now, "thinking", "测试状态");
                 File.Delete(statusPath);
                 ExpectStatus(reader, now, "missing");
@@ -438,6 +462,7 @@ namespace DouDesktopPet
         {
             internal readonly string Mutex;
             internal readonly string StopEvent;
+            internal readonly string WakeEvent;
             internal readonly string SizeRequests;
 
             internal InstanceNames(string stateDirectory)
@@ -449,6 +474,7 @@ namespace DouDesktopPet
                 string prefix = @"Local\DouDesktopPet." + BitConverter.ToString(hash).Replace("-", "");
                 Mutex = prefix + ".instance";
                 StopEvent = prefix + ".shutdown";
+                WakeEvent = prefix + ".wake";
                 SizeRequests = prefix + ".display-size";
             }
         }

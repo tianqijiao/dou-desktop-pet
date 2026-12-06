@@ -32,10 +32,14 @@ $compilerArgs = @(
     '/platform:anycpu', '/optimize+', '/warnaserror+', '/codepage:65001',
     ('/out:' + $exe), ('/win32manifest:' + (Join-Path $PSScriptRoot 'app.manifest'))
 )
+$iconPath = Join-Path $PSScriptRoot 'dou.ico'
+if (Test-Path -LiteralPath $iconPath -PathType Leaf) {
+    $compilerArgs += '/win32icon:' + $iconPath
+}
 foreach ($assembly in 'mscorlib', 'System', 'System.Core', 'System.Drawing', 'System.Web.Extensions', 'System.Windows.Forms') {
     $compilerArgs += '/reference:' + (Join-Path $references "$assembly.dll")
 }
-foreach ($file in 'Program.cs', 'PetStatus.cs', 'PetArtwork.cs', 'MotionPack.cs', 'MotionSelfTest.cs',
+foreach ($file in 'Program.cs', 'PetStatus.cs', 'PetDialogue.cs', 'PetArtwork.cs', 'MotionPack.cs', 'MotionSelfTest.cs',
     'PetPreferences.cs', 'PetLayout.cs', 'PetWindow.cs', 'LayeredSurface.cs') {
     $compilerArgs += Join-Path $PSScriptRoot $file
 }

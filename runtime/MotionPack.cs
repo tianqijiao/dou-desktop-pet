@@ -199,7 +199,9 @@ namespace DouDesktopPet
                     id = status.IsGreetingAt(utcNow) ? "07-high-five" : "01-knee-blink";
                     break;
                 case "waiting_user": id = "06-listen"; break;
-                case "responded": id = "08-memo"; break;
+                case "responded":
+                    id = IndexOf("07-high-five") >= 0 ? "07-high-five" : "08-memo";
+                    break;
                 case "stale": id = "02-stretch"; break;
                 case "error":
                 case "invalid":
@@ -207,7 +209,8 @@ namespace DouDesktopPet
                 case "disconnected": id = "06-listen"; break;
                 default: id = "01-knee-blink"; break;
             }
-            return Math.Max(0, IndexOf(id));
+            int index = IndexOf(id);
+            return index >= 0 ? index : Math.Max(0, IndexOf("01-knee-blink"));
         }
 
         internal int IndexOf(string id)
@@ -263,24 +266,80 @@ namespace DouDesktopPet
 
     internal sealed class MotionPlayback
     {
+        private enum FollowStage
+        {
+            None,
+            SessionGreeting,
+            CompletionFirst,
+            CompletionSecond,
+            StaleStretch
+        }
+
         private readonly MotionPack pack;
+        private readonly Random random;
+        private readonly int calmIndex;
+        private readonly int waveIndex;
+        private readonly int runIndex;
+        private readonly int memoIndex;
+        private readonly int[] clickIndices;
+        private readonly List<int> idleChoices;
+        private readonly int[] workIndices;
         private int baseIndex;
         private long baseStartedAt;
         private int requestedIndex = -1;
+        private string requestedState;
+        private bool requestedConcurrentWork;
         private DateTimeOffset? greetingStamp;
+        private DateTimeOffset? respondedStamp;
         private long greetingDeadline;
-        private int followLoops;
-        private readonly int waveIndex;
+        private FollowStage followStage;
+        private bool completionMemoFirst;
+        private int completionSecondIndex = -1;
+        private long completionStartedAt = -1;
+        private bool workActivityChanged;
+        private bool calmEligible;
+        private bool idleAutonomous;
+        private bool idleActivityStarted;
+        private int idleLoops;
+        private int lastIdleIndex = -1;
+        private long nextIdleAt = -1;
+        private int nextClick;
+        private int interactionIndex = -1;
         private long interactionStartedAt;
-        internal bool Interacting { get; private set; }
+        private long interactionPauseStartedAt;
+        internal bool Interacting { get { return interactionIndex >= 0; } }
+        internal bool Dragging { get; private set; }
+        internal bool IsIdleAutonomous { get { return idleAutonomous; } }
         internal string Mode { get; private set; }
-        internal int ActionIndex { get { return Interacting ? waveIndex : baseIndex; } }
+        internal int ActionIndex { get { return Interacting ? interactionIndex : baseIndex; } }
         internal MotionAction Action { get { return pack.Actions[ActionIndex]; } }
 
-        internal MotionPlayback(MotionPack pack)
+        internal MotionPlayback(MotionPack pack) : this(pack, new Random())
+        {
+        }
+
+        internal MotionPlayback(MotionPack pack, int randomSeed) : this(pack, new Random(randomSeed))
+        {
+        }
+
+        private MotionPlayback(MotionPack pack, Random random)
         {
             this.pack = pack;
+            this.random = random;
+            calmIndex = Math.Max(0, pack.IndexOf("01-knee-blink"));
             waveIndex = pack.IndexOf("07-high-five");
+            runIndex = pack.IndexOf("05-run");
+            memoIndex = pack.IndexOf("08-memo");
+            clickIndices = AvailableIndices("07-high-five", "02-stretch", "06-listen", "08-memo");
+            idleChoices = new List<int>();
+            foreach (int index in AvailableIndices("06-listen", "03-thinking", "07-high-five", "02-stretch"))
+            {
+                int weight = pack.Actions[index].Id == "02-stretch" ? 2 : 3;
+                for (int choice = 0; choice < weight; choice++)
+                    idleChoices.Add(index);
+            }
+            workIndices = AvailableIndices("03-thinking", "04-notes", "05-run");
+            baseIndex = calmIndex;
             Mode = "follow-state";
         }
 
@@ -294,49 +353,158 @@ namespace DouDesktopPet
             if (Mode != "follow-state")
                 return false;
             int index = pack.ActionForState(status, utcNow);
-            bool greeting = index == waveIndex && status.IsGreetingAt(utcNow);
-            DateTimeOffset? stamp = greeting ? status.UpdatedAt : null;
-            // Remember the request even after a finite action has returned to idle.
-            if (requestedIndex == index && greetingStamp == stamp)
+            bool freshGreeting = status.IsGreetingAt(utcNow);
+            bool greeting = index == waveIndex && freshGreeting;
+            DateTimeOffset? stamp = freshGreeting ? status.UpdatedAt : null;
+            DateTimeOffset? replyStamp = status.State == "responded" ? status.UpdatedAt : null;
+            bool concurrentWork = IsWorkState(status.State) &&
+                (status.ActiveSessionCount > 1 || status.ActiveToolCount >= 2);
+            calmEligible = status.State == "idle" || status.State == "missing" ||
+                status.State == "stale" || status.State == "responded";
+            if (status.State == "responded" && (followStage == FollowStage.CompletionFirst ||
+                followStage == FollowStage.CompletionSecond) && completionStartedAt >= 0 &&
+                nowMs - completionStartedAt < 5000)
+            {
+                respondedStamp = replyStamp;
+                requestedIndex = index;
+                requestedState = status.State;
                 return false;
+            }
+            // A completed finite sequence must not restart on an unchanged poll.
+            if (requestedIndex == index && requestedState == status.State && greetingStamp == stamp &&
+                respondedStamp == replyStamp && requestedConcurrentWork == concurrentWork)
+                return false;
+            if (IsWorkState(requestedState) && IsWorkState(status.State) && followStage == FollowStage.None)
+            {
+                requestedIndex = index;
+                requestedState = status.State;
+                requestedConcurrentWork = concurrentWork;
+                if (concurrentWork && runIndex >= 0 && baseIndex != runIndex)
+                {
+                    Select(runIndex, SelectionTime(nowMs));
+                    workActivityChanged = false;
+                    return !Interacting;
+                }
+                return false;
+            }
+            int previousRequestedIndex = requestedIndex;
+            workActivityChanged = false;
             requestedIndex = index;
+            requestedState = status.State;
+            requestedConcurrentWork = concurrentWork;
             greetingStamp = stamp;
-            followLoops = 0;
+            respondedStamp = replyStamp;
+            followStage = FollowStage.None;
+            completionSecondIndex = -1;
+            completionStartedAt = -1;
+            greetingDeadline = 0;
             if (greeting)
             {
-                followLoops = 1;
-                greetingDeadline = nowMs + (long)(stamp.Value.AddSeconds(10) - utcNow).TotalMilliseconds;
+                followStage = FollowStage.SessionGreeting;
+                greetingDeadline = nowMs + Math.Max(0,
+                    (long)Math.Ceiling((stamp.Value.AddSeconds(10) - utcNow).TotalMilliseconds));
             }
-            else if (status.State == "responded" && pack.Actions[index].Id == "08-memo")
-                followLoops = 2;
-            // Repeated idle polls after a greeting must also preserve the idle animation's phase.
-            if (baseIndex == index && followLoops == 0)
+            else if (status.State == "responded")
+            {
+                completionStartedAt = SelectionTime(nowMs);
+                if (waveIndex >= 0 && memoIndex >= 0)
+                {
+                    index = completionMemoFirst ? memoIndex : waveIndex;
+                    completionSecondIndex = completionMemoFirst ? waveIndex : memoIndex;
+                    completionMemoFirst = !completionMemoFirst;
+                    followStage = FollowStage.CompletionFirst;
+                }
+                else if (waveIndex >= 0)
+                {
+                    index = waveIndex;
+                    followStage = FollowStage.CompletionFirst;
+                }
+                else if (memoIndex >= 0)
+                {
+                    index = memoIndex;
+                    followStage = FollowStage.CompletionFirst;
+                }
+                else
+                    index = calmIndex;
+            }
+            else if (status.State == "stale" && pack.Actions[index].Id == "02-stretch")
+                followStage = FollowStage.StaleStretch;
+
+            if (idleAutonomous && calmEligible && followStage == FollowStage.None && !freshGreeting && status.State != "responded")
                 return false;
-            Select(index, Interacting ? interactionStartedAt : nowMs);
+            bool wasAutonomous = idleAutonomous;
+            long plannedIdleAt = nextIdleAt;
+            idleAutonomous = false;
+            idleActivityStarted = false;
+            nextIdleAt = -1;
+            if (baseIndex == index && followStage == FollowStage.None && !wasAutonomous &&
+                previousRequestedIndex == index)
+            {
+                if (calmEligible && !freshGreeting && plannedIdleAt >= 0)
+                    nextIdleAt = plannedIdleAt;
+                else
+                    PlanIdle(SelectionTime(nowMs));
+                return false;
+            }
+            Select(index, SelectionTime(nowMs));
+            PlanIdle(SelectionTime(nowMs));
             return !Interacting;
         }
 
         internal void Interact(long nowMs)
         {
-            if (waveIndex < 0)
+            CancelIdleActivity(nowMs);
+            if (Dragging || clickIndices.Length == 0)
                 return;
-            EndInteraction(nowMs);
+            BeginInteraction(clickIndices[nextClick], nowMs);
+            nextClick = (nextClick + 1) % clickIndices.Length;
+        }
+
+        internal void StartDrag(long nowMs)
+        {
+            if (Dragging)
+                return;
+            CancelIdleActivity(nowMs);
+            BeginInteraction(runIndex >= 0 ? runIndex : calmIndex, nowMs);
+            Dragging = true;
+        }
+
+        internal void EndDrag(long nowMs)
+        {
+            if (!Dragging)
+                return;
+            Dragging = false;
+            if (waveIndex >= 0)
+                BeginInteraction(waveIndex, nowMs);
+            else
+                EndInteraction(nowMs);
+        }
+
+        private void BeginInteraction(int index, long nowMs)
+        {
+            if (!Interacting)
+                interactionPauseStartedAt = nowMs;
+            interactionIndex = index;
             interactionStartedAt = nowMs;
-            Interacting = true;
         }
 
         private void EndInteraction(long nowMs)
         {
             if (!Interacting)
                 return;
-            baseStartedAt += nowMs - interactionStartedAt;
-            Interacting = false;
+            long paused = Math.Max(0, nowMs - interactionPauseStartedAt);
+            baseStartedAt += paused;
+            if (nextIdleAt >= 0)
+                nextIdleAt += paused;
+            interactionIndex = -1;
+            Dragging = false;
         }
 
         internal void Next(long nowMs)
         {
             EndInteraction(nowMs);
             Mode = "selected";
+            ClearFollowActivity();
             Select((baseIndex + 1) % pack.Actions.Length, nowMs);
         }
 
@@ -344,14 +512,29 @@ namespace DouDesktopPet
         {
             EndInteraction(nowMs);
             Mode = Mode == "cycle" ? "selected" : "cycle";
+            ClearFollowActivity();
             baseStartedAt = nowMs;
         }
 
         internal void Follow(PetStatus status, DateTimeOffset utcNow, long nowMs)
         {
             EndInteraction(nowMs);
+            if (status.State == "responded" && requestedState == "responded" &&
+                respondedStamp == status.UpdatedAt)
+            {
+                if (Mode == "follow-state")
+                    return;
+                Mode = "follow-state";
+                calmEligible = true;
+                SettleCalm(nowMs);
+                return;
+            }
             Mode = "follow-state";
             requestedIndex = -1;
+            requestedState = null;
+            greetingStamp = null;
+            respondedStamp = null;
+            ClearFollowActivity();
             baseStartedAt = nowMs;
             FollowStatus(status, utcNow, nowMs);
         }
@@ -361,7 +544,7 @@ namespace DouDesktopPet
             bool resumed = Interacting;
             if (Interacting)
             {
-                if (Elapsed(nowMs) < Action.CycleDurationMs)
+                if (Dragging || Elapsed(nowMs) < Action.CycleDurationMs)
                     return false;
                 EndInteraction(nowMs);
             }
@@ -371,14 +554,164 @@ namespace DouDesktopPet
                 Select((baseIndex + 1) % pack.Actions.Length, nowMs);
                 return true;
             }
-            if (Mode == "follow-state" && followLoops > 0 &&
-                (elapsed >= (long)followLoops * Action.CycleDurationMs || (greetingStamp.HasValue && nowMs > greetingDeadline)))
+            if (Mode != "follow-state")
+                return resumed;
+            if (followStage == FollowStage.SessionGreeting && (elapsed >= Action.CycleDurationMs || nowMs >= greetingDeadline))
             {
-                followLoops = 0;
-                Select(Math.Max(0, pack.IndexOf("01-knee-blink")), nowMs);
+                SettleCalm(nowMs);
                 return true;
             }
+            if (followStage == FollowStage.CompletionFirst &&
+                elapsed >= (long)CompletionLoopsFor(Action) * Action.CycleDurationMs)
+            {
+                long nextStartedAt = baseStartedAt + (long)CompletionLoopsFor(Action) * Action.CycleDurationMs;
+                if (completionSecondIndex >= 0)
+                {
+                    followStage = FollowStage.CompletionSecond;
+                    Select(completionSecondIndex, nextStartedAt);
+                    elapsed = Elapsed(nowMs);
+                }
+                else
+                    SettleCalm(nowMs);
+                resumed = true;
+            }
+            if ((followStage == FollowStage.CompletionSecond &&
+                elapsed >= (long)CompletionLoopsFor(Action) * Action.CycleDurationMs) ||
+                (followStage == FollowStage.StaleStretch && elapsed >= Action.CycleDurationMs))
+            {
+                SettleCalm(nowMs);
+                return true;
+            }
+            if (idleAutonomous && elapsed >= (long)idleLoops * Action.CycleDurationMs)
+            {
+                SettleCalm(nowMs);
+                return true;
+            }
+            if (followStage == FollowStage.None && !Interacting && workIndices.Length >= 2 &&
+                IsWorkState(requestedState))
+            {
+                int cycle = Action.CycleDurationMs;
+                int workLoops = WorkLoopsFor(Action);
+                if (elapsed >= (long)workLoops * cycle)
+                {
+                    int previous = Array.IndexOf(workIndices, baseIndex);
+                    int choice = random.Next(workIndices.Length - (previous >= 0 ? 1 : 0));
+                    if (previous >= 0 && choice >= previous)
+                        choice++;
+                    Select(workIndices[choice], baseStartedAt + (long)workLoops * cycle);
+                    workActivityChanged = true;
+                    return true;
+                }
+            }
+            if (calmEligible && followStage == FollowStage.None && !idleAutonomous && baseIndex == calmIndex &&
+                nextIdleAt >= 0 && nowMs >= nextIdleAt)
+                return StartIdleActivity(nowMs) || resumed;
             return resumed;
+        }
+
+        internal bool ConsumeIdleActivityStarted()
+        {
+            bool started = idleActivityStarted;
+            idleActivityStarted = false;
+            return started;
+        }
+
+        internal bool ConsumeWorkActivityChanged()
+        {
+            bool changed = workActivityChanged;
+            workActivityChanged = false;
+            return changed;
+        }
+
+        internal void SetNextIdleAtForTest(long nowMs)
+        {
+            nextIdleAt = nowMs;
+        }
+
+        private int[] AvailableIndices(params string[] ids)
+        {
+            var indices = new List<int>();
+            foreach (string id in ids)
+            {
+                int index = pack.IndexOf(id);
+                if (index >= 0)
+                    indices.Add(index);
+            }
+            return indices.ToArray();
+        }
+
+        private long SelectionTime(long nowMs)
+        {
+            return Interacting ? interactionPauseStartedAt : nowMs;
+        }
+
+        private static bool IsWorkState(string state)
+        {
+            return state == "thinking" || state == "working";
+        }
+
+        private static int WorkLoopsFor(MotionAction action)
+        {
+            return Math.Max(2, (int)Math.Ceiling(10500.0 / action.CycleDurationMs));
+        }
+
+        private static int CompletionLoopsFor(MotionAction action)
+        {
+            return Math.Max(2, (int)Math.Ceiling(8800.0 / action.CycleDurationMs));
+        }
+
+        private void ClearFollowActivity()
+        {
+            followStage = FollowStage.None;
+            completionSecondIndex = -1;
+            completionStartedAt = -1;
+            workActivityChanged = false;
+            idleAutonomous = false;
+            idleActivityStarted = false;
+            nextIdleAt = -1;
+        }
+
+        private void CancelIdleActivity(long nowMs)
+        {
+            if (!idleAutonomous)
+                return;
+            idleAutonomous = false;
+            idleActivityStarted = false;
+            nextIdleAt = -1;
+            Select(calmIndex, SelectionTime(nowMs));
+            PlanIdle(SelectionTime(nowMs));
+        }
+
+        private void SettleCalm(long nowMs)
+        {
+            ClearFollowActivity();
+            Select(calmIndex, nowMs);
+            PlanIdle(nowMs);
+        }
+
+        private void PlanIdle(long nowMs)
+        {
+            if (calmEligible && followStage == FollowStage.None && !idleAutonomous && baseIndex == calmIndex)
+                nextIdleAt = nowMs + random.Next(10000, 18001);
+        }
+
+        private bool StartIdleActivity(long nowMs)
+        {
+            if (idleChoices.Count == 0)
+            {
+                PlanIdle(nowMs);
+                return false;
+            }
+            List<int> choices = idleChoices.FindAll(delegate(int index) { return index != lastIdleIndex; });
+            if (choices.Count == 0)
+                choices = idleChoices;
+            lastIdleIndex = choices[random.Next(choices.Count)];
+            Select(lastIdleIndex, nowMs);
+            idleLoops = Math.Max(2, (int)Math.Ceiling(6800.0 / Action.CycleDurationMs));
+            idleAutonomous = true;
+            idleActivityStarted = true;
+            nextIdleAt = -1;
+            return true;
         }
 
         private void Select(int index, long nowMs)
