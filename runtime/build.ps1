@@ -36,6 +36,10 @@ $iconPath = Join-Path $PSScriptRoot 'dou.ico'
 if (Test-Path -LiteralPath $iconPath -PathType Leaf) {
     $compilerArgs += '/win32icon:' + $iconPath
 }
+$trayIconPath = Join-Path $PSScriptRoot 'tray-bow.png'
+if (Test-Path -LiteralPath $trayIconPath -PathType Leaf) {
+    $compilerArgs += '/resource:' + $trayIconPath + ',DouDesktopPet.tray-bow.png'
+}
 foreach ($assembly in 'mscorlib', 'System', 'System.Core', 'System.Drawing', 'System.Web.Extensions', 'System.Windows.Forms') {
     $compilerArgs += '/reference:' + (Join-Path $references "$assembly.dll")
 }

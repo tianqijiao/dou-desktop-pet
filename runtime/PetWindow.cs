@@ -8,6 +8,7 @@ using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Globalization;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
@@ -17,6 +18,7 @@ namespace DouDesktopPet
 {
     internal sealed class PetWindow : NativeWindow, IDisposable
     {
+        internal const string TrayBowResourceName = "DouDesktopPet.tray-bow.png";
         private const int WsPopup = unchecked((int)0x80000000);
         private const int WsExTopmost = 0x00000008;
         private const int WsExToolWindow = 0x00000080;
@@ -758,22 +760,10 @@ namespace DouDesktopPet
 
         private void CreateTray()
         {
-            Bitmap source = SelectTraySource();
-            Rectangle head = HeadCropBounds(source);
-            using (var small = new Bitmap(32, 32, PixelFormat.Format32bppPArgb))
+            int targetSize = Math.Max(16, Math.Min(64, Math.Max(SystemInformation.SmallIconSize.Width, SystemInformation.SmallIconSize.Height)));
+            using (Stream bowStream = OpenEmbeddedTrayBowStream())
+            using (Bitmap small = RenderTrayIconBitmap(SelectTraySource(), targetSize, bowStream))
             {
-                using (Graphics g = Graphics.FromImage(small))
-                {
-                    g.CompositingMode = CompositingMode.SourceCopy;
-                    g.CompositingQuality = CompositingQuality.HighQuality;
-                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    g.SmoothingMode = SmoothingMode.HighQuality;
-                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                    float scale = Math.Min(30f / head.Width, 30f / head.Height);
-                    int w = Math.Max(1, (int)Math.Round(head.Width * scale));
-                    int h = Math.Max(1, (int)Math.Round(head.Height * scale));
-                    g.DrawImage(source, new Rectangle((32 - w) / 2, (32 - h) / 2, w, h), head, GraphicsUnit.Pixel);
-                }
                 iconHandle = small.GetHicon();
             }
             trayIcon = Icon.FromHandle(iconHandle);
@@ -818,6 +808,66 @@ namespace DouDesktopPet
                 }
             };
             tray.Visible = true;
+        }
+
+        internal static Stream OpenEmbeddedTrayBowStream()
+        {
+            return Assembly.GetExecutingAssembly().GetManifestResourceStream(TrayBowResourceName);
+        }
+
+        internal static Bitmap RenderTrayIconBitmap(Bitmap fallbackSource, int iconSize, Stream embeddedStream)
+        {
+            int size = Math.Max(16, Math.Min(64, iconSize));
+            var small = new Bitmap(size, size, PixelFormat.Format32bppPArgb);
+            try
+            {
+                using (Graphics g = Graphics.FromImage(small))
+                {
+                    g.Clear(Color.Transparent);
+                    g.CompositingMode = CompositingMode.SourceCopy;
+                    g.CompositingQuality = CompositingQuality.HighQuality;
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.SmoothingMode = SmoothingMode.HighQuality;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+                    if (embeddedStream != null)
+                    {
+                        try
+                        {
+                            using (var bow = new Bitmap(embeddedStream))
+                            {
+                                var bounds = new Rectangle(0, 0, bow.Width, bow.Height);
+                                g.DrawImage(bow, TrayIconDestination(bounds, size, size), bounds, GraphicsUnit.Pixel);
+                            }
+                            return small;
+                        }
+                        catch (ArgumentException) { }
+                        catch (ExternalException) { }
+                        catch (IOException) { }
+                        catch (OutOfMemoryException) { } // GDI+ can report invalid image data as out of memory.
+                        g.Clear(Color.Transparent);
+                    }
+
+                    if (fallbackSource == null)
+                        throw new ArgumentNullException("fallbackSource");
+                    Rectangle head = HeadCropBounds(fallbackSource);
+                    g.DrawImage(fallbackSource, TrayIconDestination(head, size, size - 2), head, GraphicsUnit.Pixel);
+                }
+                return small;
+            }
+            catch
+            {
+                small.Dispose();
+                throw;
+            }
+        }
+
+        private static Rectangle TrayIconDestination(Rectangle source, int canvasSize, int maxSide)
+        {
+            float scale = Math.Min((float)maxSide / source.Width, (float)maxSide / source.Height);
+            int width = Math.Max(1, (int)Math.Round(source.Width * scale));
+            int height = Math.Max(1, (int)Math.Round(source.Height * scale));
+            return new Rectangle((canvasSize - width) / 2, (canvasSize - height) / 2, width, height);
         }
 
         private Bitmap SelectTraySource()

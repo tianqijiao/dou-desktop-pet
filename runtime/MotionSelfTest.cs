@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Drawing.Imaging;
 using System.IO;
 
 namespace DouDesktopPet
@@ -84,6 +85,7 @@ namespace DouDesktopPet
                 throw new InvalidDataException("Follow-state mode could not be restored.");
             VerifyStatePlayback(pack, utc);
             VerifyDialogue();
+            VerifyTrayIcon(pack);
 
             // The pack keeps decoded frames, not open atlas or manifest file handles.
             foreach (string path in Directory.GetFiles(pack.DirectoryPath, "*.png", SearchOption.AllDirectories))
@@ -93,6 +95,58 @@ namespace DouDesktopPet
             Console.WriteLine("Motion self-test passed: {0} atlas frames at 128/192/256 px, InvalidPremultiply=0, " +
                 "exact frame/loop boundaries, state mapping, completion sequences, idle and work activity, interaction restore, dialogue and released file handles.",
                 frameCount);
+        }
+
+        private static void VerifyTrayIcon(MotionPack pack)
+        {
+            Bitmap fallbackSource = pack.Actions[0].FrameAt(0);
+            using (Bitmap icon = PetWindow.RenderTrayIconBitmap(fallbackSource, 24, null))
+                VerifyTrayIconBitmap(icon, 24, "head crop fallback", false);
+
+            using (var invalid = new MemoryStream(new byte[] { 1, 2, 3, 4 }))
+            using (Bitmap icon = PetWindow.RenderTrayIconBitmap(fallbackSource, 24, invalid))
+                VerifyTrayIconBitmap(icon, 24, "invalid PNG fallback", false);
+
+            using (var stream = new MemoryStream())
+            {
+                using (var sample = new Bitmap(8, 6, PixelFormat.Format32bppArgb))
+                {
+                    using (Graphics g = Graphics.FromImage(sample))
+                    {
+                        g.Clear(Color.Transparent);
+                        g.FillRectangle(Brushes.Orange, 2, 2, 4, 2);
+                    }
+                    sample.Save(stream, ImageFormat.Png);
+                }
+                stream.Position = 0;
+                using (Bitmap icon = PetWindow.RenderTrayIconBitmap(null, 24, stream))
+                    VerifyTrayIconBitmap(icon, 24, "in-memory PNG", true);
+            }
+
+            using (Stream stream = PetWindow.OpenEmbeddedTrayBowStream())
+            {
+                if (stream == null)
+                    return;
+                foreach (int size in new[] { 16, 24, 32 })
+                {
+                    stream.Position = 0;
+                    using (Bitmap icon = PetWindow.RenderTrayIconBitmap(null, size, stream))
+                        VerifyTrayIconBitmap(icon, size, "embedded PNG", true);
+                }
+            }
+        }
+
+        private static void VerifyTrayIconBitmap(Bitmap icon, int size, string scenario, bool checkCorners)
+        {
+            if (icon.Width != size || icon.Height != size)
+                throw new InvalidDataException("Incorrect tray icon dimensions for " + scenario + ".");
+            AlphaPixels pixels = AlphaPixels.Measure(icon);
+            if (pixels.InvalidPremultiply != 0 || pixels.Opaque + pixels.Partial == 0 || pixels.Clear == 0)
+                throw new InvalidDataException("Invalid tray icon alpha for " + scenario + ".");
+            int last = size - 1;
+            if (checkCorners && (icon.GetPixel(0, 0).A != 0 || icon.GetPixel(last, 0).A != 0 ||
+                icon.GetPixel(0, last).A != 0 || icon.GetPixel(last, last).A != 0))
+                throw new InvalidDataException("Tray icon corners are not transparent for " + scenario + ".");
         }
 
         private static void VerifyStatePlayback(MotionPack pack, DateTimeOffset utc)
