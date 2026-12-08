@@ -189,20 +189,35 @@ class ReleaseTests(unittest.TestCase):
                 set(skill.namelist()),
             )
             text = skill.read("dou-desktop-pet/SKILL.md").decode("utf-8")
-            metadata = text.split("\n---\n", 1)[0]
-            for field in ("name", "description", "display_name", "display_name_en", "description_zh", "description_en", "version", "author"):
-                self.assertIn("\n" + field + ":", metadata)
-            self.assertIn('author: "jiao"', metadata)
-            self.assertIn(
-                'description_zh: "把可爱的「兜学姐」请到你的 Windows 桌角陪你干活！'
-                '8 套原创手绘动画，随 WorkBuddy 思考、查资料、改代码、等确认与完成任务实时联动提醒，平时还会自己发呆、招手和伸懒腰。'
-                '装好后直接说「打开兜学姐」就能用。"',
-                metadata.splitlines(),
-            )
-            self.assertIn(
-                'description_en: "Invite Dou Xuejie onto your Windows desktop! Eight original hand-drawn animations react live '
-                'as WorkBuddy thinks, runs tools, asks for confirmation, and finishes tasks, with natural idle moments and '
-                'greetings. Just say \'open Dou desktop pet\' to set her up."',
+            metadata, closing, _ = text.partition("\n---\n")
+            self.assertEqual("\n---\n", closing)
+            for field in ("name", "description"):
+                self.assertIn(f"\n{field}:", metadata)
+            source_text = (builder.SKILL_SOURCE / "SKILL.md").read_text(encoding="utf-8")
+            source_metadata = source_text.partition("\n---\n")[0]
+            self.assertEqual(
+                [
+                    *source_metadata.splitlines(),
+                    'display_name: "兜学姐桌宠安装助手"',
+                    'display_name_en: "Dou Desktop Pet Installer"',
+                    'description_zh: "一句话在 Windows 上装好兜学姐桌宠：自动从官方源下载绿色版，校验 SHA-256 哈希并安全解压，'
+                    '自动配置 WorkBuddy 状态联动与桌面快捷方式。技能包本身不含任何二进制与素材，'
+                    '无需折腾额外环境，支持已装检测、离线包兜底、一键关闭与无残留卸载。"',
+                    'description_en: "One-click Windows installer for Dou Desktop Pet: automatically downloads the portable '
+                    'release from official mirrors (Gitee primary, GitHub fallback), verifies SHA-256 checksums, configures '
+                    'WorkBuddy status hooks, and creates a desktop shortcut. Contains no binaries or media assets, requires no '
+                    'extra runtime dependencies, and supports idempotent re-checks, offline archive install, stop, and clean uninstall."',
+                    'examples_zh:',
+                    '  - "帮我安装兜学姐桌宠"',
+                    '  - "帮我关闭兜学姐桌宠"',
+                    '  - "帮我卸载兜学姐桌宠"',
+                    'examples_en:',
+                    '  - "Install Dou Desktop Pet on Windows"',
+                    '  - "Close Dou Desktop Pet"',
+                    '  - "Uninstall Dou Desktop Pet"',
+                    'version: "0.8.0-test.1"',
+                    'author: "jiao"',
+                ],
                 metadata.splitlines(),
             )
             self.assertNotIn("python -B", text)

@@ -27,16 +27,16 @@ Windows 原生轻量级透明桌面宠物（基于 .NET Framework 4 + Layered Wi
 
 ### 方式一：通过 WorkBuddy 技能商店或 Releases 安装（推荐）
 
-1. 在 **WorkBuddy 客户端 → 技能市场** 搜索并添加 **「兜学姐桌宠」**，或前往 Releases 页面下载对应版本（当前版本 `v1.1.1`）：
-   - GitHub Releases：`https://github.com/tianqijiao/dou-desktop-pet/releases/tag/v1.1.1`
-   - Gitee Releases：`https://gitee.com/jj13656634000/dou-desktop-pet/releases/tag/v1.1.1`
-2. 解压下载得到的 `dou-desktop-pet-v1.1.1-windows.zip` 后，双击运行 `start-dou.cmd` 即可启动；运行 `stop-dou.cmd` 可定向退出。
-3. 如使用 WorkBuddy 技能自动安装，先解压 `dou-desktop-pet-skill-v1.1.1.zip`，再从解压位置进入 `dou-desktop-pet/` 技能目录执行（需要 Python 3.10+）。
+1. 在 **WorkBuddy 客户端 → 技能市场** 搜索并添加 **「兜学姐桌宠」**，或前往 Releases 页面下载对应版本（当前版本 `v1.1.2`）：
+   - GitHub Releases：`https://github.com/tianqijiao/dou-desktop-pet/releases/tag/v1.1.2`
+   - Gitee Releases：`https://gitee.com/jj13656634000/dou-desktop-pet/releases/tag/v1.1.2`
+2. 解压下载得到的 `dou-desktop-pet-v1.1.2-windows.zip` 后，双击运行 `start-dou.cmd` 即可启动；运行 `stop-dou.cmd` 可定向退出。
+3. 如使用 WorkBuddy 技能自动安装，先解压 `dou-desktop-pet-skill-v1.1.2.zip`，再从解压位置进入 `dou-desktop-pet/` 技能目录执行（需要 Python 3.10+）。
    ```powershell
    Set-Location .\dou-desktop-pet
    python -B .\scripts\install.py
    ```
-   若自动下载因网络或镜像登录限制受阻，请先在浏览器下载同版本 `dou-desktop-pet-v1.1.1-windows.zip`，再在同一技能目录执行以下命令。
+   若自动下载因网络或镜像登录限制受阻，请先在浏览器下载同版本 `dou-desktop-pet-v1.1.2-windows.zip`，再在同一技能目录执行以下命令。
    ```powershell
    python -B .\scripts\install.py --archive "<ZIP 绝对路径>"
    ```
